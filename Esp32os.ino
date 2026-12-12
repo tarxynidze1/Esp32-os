@@ -7,7 +7,11 @@
 #include <WebServer.h>
 #include <time.h>
 #include <sys/time.h>
+#include <esp_sntp.h>
+#include <atomic>
+#include <cstddef>
 
+#include <BLESecurity.h>
 #include <BLEDevice.h>
 #include <BLEUtils.h>
 #include <BLEServer.h>
@@ -51,6 +55,7 @@ void drawSnake(int ox); void drawBLE(int ox); void drawADXL(int ox);
 void drawNotes(int ox); void drawMath(int ox);
 void loopMenu(); void loopTime(); void loopCalc(); void loopRacer(); void loopWifi();
 void loopTetris(); void loopBlocks(); void loopSnake(); void loopBLE(); void loopADXL(); 
+void updateRacer(); void updateBalls();
 void loopDoom(); void runDoomFrame(); void doomInit(); void notesInit(); void mathInit(); void mathGenerate();
 void loopNotes(); void loopMath(); void saveNotes();
 void printCenter(const String& text, int x, int y, int bw);
@@ -58,12 +63,13 @@ void printRight(const String& text, int x, int y);
 void handleRoot(); void handleSetTime();
 
 // ─── 3. ГЛОБАЛЬНЫЕ ОБЪЕКТЫ И ПИНЫ ────────────────────────────────────────────
-Adafruit_SSD1306 display(128, 64, &Wire, -1);
+Adafruit_SSD1306 display(128, 64, &Wire, -1, 400000, 400000);
 uint8_t* display_buf; 
 WebServer server(80);
 
 bool isBleStarted = false;
 bool isWifiApStarted = false;
+char setupPassword[9];
 
 const byte PINS[5] = {0, 1, 3, 4, 5}; 
 AppMode activeApp = M_TIME;
@@ -73,11 +79,12 @@ const char* const APP_NAMES[12] = {"TIME", "CALC", "RACER", "WI-FI", "TETRIS", "
 
 // ─── ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ПРИЛОЖЕНИЙ ────────────────────────────────────────
 Note notes[MAX_NOTES];
+Note draft;
 NoteState nSt = N_LIST;
 int8_t nSel = 0, nActSel = 0;
 char nKbdBuf[32] = "";
 int8_t nKbdX = 0, nKbdY = 0;
-float nScrollY = 0, targetNScrollY = 0, nActAnimY = 0, nLookScrollY = 0;
+float nScrollY = 0, targetNScrollY = 0, nActAnimY = 0;
 float kbdAnimX = 0, kbdAnimY = 0, nSelAnimY = 0; 
 
 const char N_KBD_LAYOUT[8][5] = {
@@ -119,7 +126,7 @@ Ball balls[NUM_BALLS] = {
 int hiRacer=0, hiTetris=0, hiBlast=0, hiSnake=0, hiDoom=0, hiMath=0;
 
 void loadScoresAndNotes() {
-  byte magic;
+  byte magic = 0;
   EEPROM.get(500, magic);
   if (magic != 0x47) { 
     hiRacer=0; hiTetris=0; hiBlast=0; hiSnake=0; hiDoom=0; hiMath=0;
@@ -131,7 +138,18 @@ void loadScoresAndNotes() {
   } else {
     EEPROM.get(0, hiRacer); EEPROM.get(4, hiTetris); EEPROM.get(8, hiBlast);
     EEPROM.get(12, hiSnake); EEPROM.get(16, hiDoom); EEPROM.get(20, hiMath);
-    for(int i=0; i<MAX_NOTES; i++) EEPROM.get(30 + i * sizeof(Note), notes[i]);
+    int count = 0;
+    for (int i = 0; i < MAX_NOTES; ++i) {
+      Note entry{};
+      EEPROM.get(30 + i * sizeof(Note), entry);
+      // Check raw flags before interpreting possibly damaged EEPROM data as bool.
+      if (EEPROM.read(30 + i * sizeof(Note) + offsetof(Note, inUse)) != 1) continue;
+      entry.isTicked = EEPROM.read(30 + i * sizeof(Note) + offsetof(Note, isTicked)) == 1;
+      entry.title[sizeof(entry.title)-1] = 0;
+      entry.text[sizeof(entry.text)-1] = 0;
+      notes[count++] = entry;
+    }
+    while (count < MAX_NOTES) notes[count++] = Note{};
   }
 }
 
@@ -146,12 +164,12 @@ void saveNotes() {
 
 // ─── 4. BLUETOOTH MOUSE И АКСЕЛЕРОМЕТР ───────────────────────────────────────
 BLEServer* pServer = nullptr; BLEHIDDevice* hid = nullptr; BLECharacteristic* input = nullptr;
-bool isBleConnected = false; uint8_t lastMouseButtons = 0; bool mouseWasMoving = false; unsigned long lastBleTick = 0;
+std::atomic<bool> isBleConnected{false}; uint8_t lastMouseButtons = 0; bool mouseWasMoving = false; unsigned long lastBleTick = 0;
 
 const int DEADZONE = 4; 
 const int SENSITIVITY = 2; 
 
-const uint8_t hidReportMap[] = { 
+uint8_t hidReportMap[] = {
   0x05,0x01,0x09,0x02,0xA1,0x01,0x85,0x01,0x09,0x01,0xA1,0x00,0x05,0x09,0x19,0x01,
   0x29,0x03,0x15,0x00,0x25,0x01,0x95,0x03,0x75,0x01,0x81,0x02,0x95,0x01,0x75,0x05,
   0x81,0x03,0x05,0x01,0x09,0x30,0x09,0x31,0x09,0x38,0x15,0x81,0x25,0x7F,0x75,0x08,
@@ -168,7 +186,7 @@ void bleInit() {
   hid = new BLEHIDDevice(pServer); input = hid->inputReport(1); 
   hid->manufacturer()->setValue("Trxn OS"); hid->pnp(0x02, 0xe502, 0xa111, 0x0210); hid->hidInfo(0x00, 0x01); hid->setBatteryLevel(100);
   BLESecurity *pSec = new BLESecurity(); pSec->setAuthenticationMode(ESP_LE_AUTH_BOND); pSec->setCapability(ESP_IO_CAP_NONE); pSec->setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
-  hid->reportMap((uint8_t*)hidReportMap, sizeof(hidReportMap)); hid->startServices();
+  hid->reportMap(hidReportMap, sizeof(hidReportMap)); hid->startServices();
   BLEAdvertising *pAdv = pServer->getAdvertising(); pAdv->setAppearance(HID_MOUSE); pAdv->addServiceUUID(hid->hidService()->getUUID()); BLEDevice::startAdvertising();
 }
 
@@ -177,10 +195,23 @@ void adxlInit() {
   Wire.beginTransmission(0x53); Wire.write(0x2D); Wire.write(0x08); Wire.endTransmission(); 
   Wire.beginTransmission(0x53); Wire.write(0x31); Wire.write(0x0B); Wire.endTransmission(); 
 }
+int16_t readAxis() {
+  uint8_t lo = Wire.read();
+  uint8_t hi = Wire.read();
+  return (int16_t)(lo | (hi << 8));
+}
+
 void readADXL() {
-  Wire.beginTransmission(0x53); Wire.write(0x32); Wire.endTransmission(false);
-  Wire.requestFrom((uint16_t)0x53, (uint8_t)6, true);
-  if(Wire.available() >= 6) { adxlX=Wire.read()|(Wire.read()<<8); adxlY=Wire.read()|(Wire.read()<<8); adxlZ=Wire.read()|(Wire.read()<<8); }
+  Wire.beginTransmission(ADXL345_ADDR);
+  Wire.write(0x32);
+  if (Wire.endTransmission(false) != 0 ||
+      Wire.requestFrom((uint8_t)ADXL345_ADDR, (size_t)6, true) != 6) {
+    adxlX = adxlY = adxlZ = 0;
+    return;
+  }
+  adxlX = readAxis();
+  adxlY = readAxis();
+  adxlZ = readAxis();
 }
 
 bool btnState[5]={false}, btnJustPressed[5]={false}, btnJustReleased[5]={false};
@@ -205,32 +236,30 @@ void updateButtons() {
 bool bp(byte i) { if (i == 4) return (btnJustReleased[4] && !selLongFired); return btnJustPressed[i]; }
 
 int hr = 12, mn = 0, sc = 0;
-bool wifiTimeSynced = false; 
-unsigned long lastSecTick = 0;
+std::atomic<bool> wifiTimeSynced{false};
+uint32_t lastSecTick = 0;
 
 void updateClock() {
-  // Выполняем проверку и обновление строго 1 раз в секунду
-  if (millis() - lastSecTick >= 1000) {
-    lastSecTick = millis();
-    
-    // Запрашиваем время у системы ТОЛЬКО если есть синхронизация по NTP
-    if (wifiTimeSynced) {
-      struct tm timeinfo;
-      // Неблокирующий вызов (таймаут 0 мс)
-      if (getLocalTime(&timeinfo, 0)) { 
-        hr = timeinfo.tm_hour; 
-        mn = timeinfo.tm_min; 
-        sc = timeinfo.tm_sec; 
-        return; // Успешно обновили время из системы, выходим
-      }
+  uint32_t elapsed = (uint32_t)millis() - lastSecTick;
+  uint32_t ticks = elapsed / 1000;
+  if (!ticks) return;
+  lastSecTick += ticks * 1000;
+
+  if (wifiTimeSynced) {
+    time_t now = time(nullptr);
+    struct tm local;
+    if (localtime_r(&now, &local)) {
+      hr = local.tm_hour;
+      mn = local.tm_min;
+      sc = local.tm_sec;
+      return;
     }
-    
-    // Если интернета нет или getLocalTime не успел ответить, тикаем локально
-    sc++;
-    if (sc >= 60) { sc = 0; mn++; }
-    if (mn >= 60) { mn = 0; hr++; }
-    if (hr >= 24) { hr = 0; }
   }
+
+  uint32_t seconds = (hr * 3600 + mn * 60 + sc + ticks) % 86400;
+  hr = seconds / 3600;
+  mn = seconds / 60 % 60;
+  sc = seconds % 60;
 }
 
 float cameraX = 0, targetCameraX = 0, menuScrollY = 0, targetMenuScrollY = 0, menuBoxY = 0, targetMenuBoxY = 0; 
@@ -257,22 +286,64 @@ void printCenter(const String& text, int x, int y, int bw) { int16_t x1, y1; uin
 const char KEYS_NORM[4][4] = { {'7','8','9','/'}, {'4','5','6','*'}, {'1','2','3','-'}, {'C','0','=','+'} };
 const char KEYS_ENG[5][4]  = { {'R','^','S','T'}, {'7','8','9','/'}, {'4','5','6','*'}, {'1','2','3','-'}, {'C','0','=','+'} };
 char dv[16] = "0", op1[16] = ""; char oper = 0; bool isNew = true; byte cRow = 0, cCol = 0, cMaxRows = 4; bool cEng = false;
-void cClear() { strcpy(dv, "0"); op1[0] = 0; oper = 0; isNew = true; cRow = 0; cCol = 0; }
-void cFormat(float r) { if(isnan(r)) strcpy(dv, "ERR"); else if(r==(long)r) ltoa((long)r, dv, 10); else dtostrf(r, 0, 3, dv); isNew = true; }
-void cCalc() { 
-  if(!oper)return; 
-  float n1=atof(op1), n2=atof(dv), r=0; 
-  if(oper=='+')r=n1+n2; else if(oper=='-')r=n1-n2; else if(oper=='*')r=n1*n2; 
-  else if(oper=='/'){ if(n2==0){strcpy(dv,"ERR"); oper=0; isNew=true; return;} r=n1/n2; } 
-  cFormat(r); oper=0; 
+bool unaryResult = false;
+void cClear() { unaryResult = false; strcpy(dv, "0"); op1[0] = 0; oper = 0; isNew = true; cRow = 0; cCol = 0; }
+void cFormat(double value) {
+  isNew = true;
+  if (!isfinite(value)) {
+    strcpy(dv, "ERR");
+    oper = 0;
+    return;
+  }
+  const char *fmt = trunc(value) == value ? "%.0f" : "%.3f";
+  int len = snprintf(dv, sizeof(dv), fmt, value);
+  if (len < 0 || len >= (int)sizeof(dv) || (value != 0 && fabs(value) < 0.0005))
+    snprintf(dv, sizeof(dv), "%.7g", value);
 }
+
+void cCalc() {
+  double a = atof(op1), b = atof(dv);
+  switch (oper) {
+    case '+': cFormat(a + b); break;
+    case '-': cFormat(a - b); break;
+    case '*': cFormat(a * b); break;
+    case '/': cFormat(b == 0 ? NAN : a / b); break;
+  }
+  oper = 0;
+}
+
 void cKey(char k) {
-  if(k>='0'&&k<='9'){ if(isNew||!strcmp(dv,"0")||!strcmp(dv,"ERR")){dv[0]=k;dv[1]=0;isNew=false;} else if(strlen(dv)<12){byte l=strlen(dv);dv[l]=k;dv[l+1]=0;} } 
-  else if(k=='C'){ cClear(); if(cEng){ cEng=false; cMaxRows=4; } } 
-  else if(k=='+'||k=='-'||k=='*'||k=='/'){ if(oper&&!isNew)cCalc(); strcpy(op1, dv); oper=k; isNew=true; } 
-  else if(k=='='){ if(!cEng&&!strcmp(dv,"1")&&oper==0&&!isNew){cEng=true;cMaxRows=5;cClear();return;} if(oper&&!isNew)cCalc(); } 
-  else if(k=='R'){ float v=atof(dv); if(v>=0)cFormat(sqrt(v)); else strcpy(dv,"ERR"); } 
-  else if(k=='^'){ float v=atof(dv); cFormat(v*v); } else if(k=='S'){ cFormat(sin(atof(dv))); } else if(k=='T'){ cFormat(cos(atof(dv))); }
+  if (k >= '0' && k <= '9') {
+    if (isNew || !strcmp(dv, "0")) dv[0] = 0;
+    size_t len = strlen(dv);
+    if (len < 12) { dv[len] = k; dv[len+1] = 0; }
+    isNew = unaryResult = false;
+  } else if (k == 'C') {
+    cClear();
+    cEng = unaryResult = false;
+    cMaxRows = 4;
+  } else if (!strcmp(dv, "ERR")) {
+    return;
+  } else if (strchr("+-*/", k)) {
+    if (oper && (!isNew || unaryResult)) cCalc();
+    if (!strcmp(dv, "ERR")) return;
+    strcpy(op1, dv);
+    oper = k;
+    isNew = true;
+    unaryResult = false;
+  } else if (k == '=') {
+    if (!cEng && !strcmp(dv, "1") && !oper && !isNew) {
+      cEng = true; cMaxRows = 5; cClear();
+    } else if (oper && (!isNew || unaryResult)) cCalc();
+    unaryResult = false;
+  } else {
+    double v = atof(dv);
+    if (k == 'R') cFormat(sqrt(v));
+    if (k == '^') cFormat(v*v);
+    if (k == 'S') cFormat(sin(v));
+    if (k == 'T') cFormat(cos(v));
+    unaryResult = true;
+  }
 }
 
 float rX = 28; int rScore = 0; bool rGameOver = false; Car rObs[3];
@@ -284,8 +355,18 @@ void racerInit() {
 }
 
 AppWifiState wSt = W_START_SCAN; WifiNet wNet[12]; int wCt = 0; byte wSel = 0;
-const char VK[4][3] = { {'1','2','3'}, {'4','5','6'}, {'7','8','9'}, {'<','0','>'} };
-byte vkR = 0, vkC = 0; char wPwd[16] = ""; unsigned long wTm = 0; byte connStep = 0; 
+const char wifiKeys[] = "1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                        " !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+const byte KEY_PAGES = (sizeof(wifiKeys) - 1 + 9) / 10;
+byte vkR = 0, vkC = 0, vkPage = 0;
+char wPwd[64] = "";
+unsigned long wTm = 0;
+byte connStep = 0;
+
+char wifiKey(byte row, byte col) {
+  size_t index = vkPage * 10 + (row == 3 ? 9 : row * 3 + col);
+  return index < sizeof(wifiKeys)-1 ? wifiKeys[index] : 0;
+}
 
 uint16_t tBrd[20]; int8_t tX = 3, tY = 0; byte tTy = 0, tRot = 0; unsigned long tTk = 0; int tSc = 0; bool tDead = false;
 const uint16_t TET[7][4] = { {0x0F00, 0x2222, 0x0F00, 0x2222}, {0x44C0, 0x8E00, 0x6440, 0x0E20}, {0x4460, 0x0E80, 0xC440, 0x2E00}, {0xCC00, 0xCC00, 0xCC00, 0xCC00}, {0x06C0, 0x8C40, 0x6C00, 0x4620}, {0x0E40, 0x4C40, 0x4E00, 0x4640}, {0x0C60, 0x4C80, 0xC600, 0x2640} };
@@ -313,7 +394,8 @@ void sSpawnFood() {
   bool ok = false; 
   while(!ok) { snkFX = random(1, 14); snkFY = random(2, 25); ok = true; for(int i=0; i<snkLen; i++) if(snk[i].x == snkFX && snk[i].y == snkFY) ok = false; }
 }
-void snakeInit() { snkLen = 4; snkScore = 0; snkDX = 0; snkDY = -1; snkDead = false; for(int i=0; i<snkLen; i++) { snk[i].x = 7; snk[i].y = 15 + i; } sSpawnFood(); snkTk = millis(); }
+bool snakeTurned = false;
+void snakeInit() { snakeTurned = false; snkLen = 4; snkScore = 0; snkDX = 0; snkDY = -1; snkDead = false; for(int i=0; i<snkLen; i++) { snk[i].x = 7; snk[i].y = 15 + i; } sSpawnFood(); snkTk = millis(); }
 
 void notesInit() { nSt = N_LIST; nSel = 0; nScrollY = 0; nSelAnimY = 0; }
 
@@ -497,7 +579,7 @@ void removeEntity(int index) { for (int i = index; i < num_entities - 1; i++) en
 void spawnWave(int wave) {
   num_entities = 0; player.x = MAP_SIZE / 2.0; player.y = MAP_SIZE / 2.0; 
   wave_start_time = millis(); enemies_spawned = false;
-  int items_to_spawn = 3 + wave / 2;
+  int items_to_spawn = min(3 + wave / 2, (MAX_ENTITIES - 30) / 2);
   for(int i = 0; i < items_to_spawn; i++) {
     int rx, ry;
     while(true) { rx = random(1, MAP_SIZE - 1); ry = random(1, MAP_SIZE - 1); if (getBlockAt(rx, ry) != E_WALL) break; }
@@ -547,7 +629,7 @@ void fire() {
 
 void updateEntities() {
   if (!enemies_spawned && (millis() - wave_start_time > 3000)) {
-    int enemies_to_spawn = 2 + pow(1.5, current_wave); if (enemies_to_spawn > 30) enemies_to_spawn = 30;
+    int enemies_to_spawn = current_wave >= 9 ? 30 : 2 + (int)pow(1.5, current_wave);
     for(int i = 0; i < enemies_to_spawn; i++) {
       int rx, ry;
       while(true) { rx = random(1, MAP_SIZE - 1); ry = random(1, MAP_SIZE - 1); if (getBlockAt(rx, ry) != E_WALL && get_dist(player.x, player.y, rx + 0.5, ry + 0.5) >= 100.0) break; }
@@ -587,19 +669,52 @@ void updateEntities() {
 }
 
 void doomInit() {
+  player.velocity = 0; gun_pos = 0; gun_fired = false;
   player.dir_x = 1.0; player.dir_y = 0.0; player.plane_x = 0.0; player.plane_y = -0.66;
   player.health = 100; player.ammo = 20; current_wave = 1; invert_screen = false; flash_screen = 0;
   display.invertDisplay(false); spawnWave(current_wave); doomLastFrameTime = millis();
 }
 
-void handleRoot() { server.send(200, "text/html", F("<!DOCTYPE html><html><body style='background:#121212;color:#fff;text-align:center;font-family:sans-serif;'><br><h2>ESP32 TIME SETUP</h2><form action='/set'><input type='number' name='h' required>:<input type='number' name='m' required>:<input type='number' name='s' required><br><br><button type='submit' style='padding:10px 20px;'>SET TIME</button></form></body></html>")); }
-void handleSetTime() { 
-  if(server.hasArg("h")){ 
-    struct tm t; getLocalTime(&t, 0); 
-    t.tm_hour = server.arg("h").toInt(); t.tm_min = server.arg("m").toInt(); t.tm_sec = server.arg("s").toInt();
-    time_t ts = mktime(&t); struct timeval now = { .tv_sec = ts }; settimeofday(&now, NULL);
-  } 
-  server.send(200, "text/html", F("<html><head><meta http-equiv='refresh' content='1;url=/'></head><body style='background:#121212;color:#0f0;text-align:center;'><br><h2>SAVED!</h2></body></html>")); 
+bool setupClient() {
+  if (isWifiApStarted && server.client().localIP() == WiFi.softAPIP()) return true;
+  server.send(403, "text/plain", "Use the setup access point");
+  return false;
+}
+
+void handleRoot() {
+  if (!setupClient()) return;
+  server.send(200, "text/html", F(
+    "<!doctype html><title>ESP32 clock</title><h2>ESP32 TIME SETUP</h2>"
+    "<form method='post' action='/set'>"
+    "<input type='number' name='h' min='0' max='23' required>:"
+    "<input type='number' name='m' min='0' max='59' required>:"
+    "<input type='number' name='s' min='0' max='59' required>"
+    "<button>SET TIME</button></form>"));
+}
+
+int clockField(const String& field, int limit) {
+  if (!field.length() || field.length() > 2) return -1;
+  int value = 0;
+  for (size_t i = 0; i < field.length(); ++i) {
+    if (field[i] < '0' || field[i] > '9') return -1;
+    value = 10 * value + field[i] - '0';
+  }
+  return value < limit ? value : -1;
+}
+
+void handleSetTime() {
+  if (!setupClient()) return;
+  int h = clockField(server.arg("h"), 24);
+  int m = clockField(server.arg("m"), 60);
+  int s = clockField(server.arg("s"), 60);
+  if (h < 0 || m < 0 || s < 0) {
+    server.send(400, "text/plain", "Invalid time");
+    return;
+  }
+  wifiTimeSynced = false;
+  hr = h; mn = m; sc = s;
+  lastSecTick = millis();
+  server.send(200, "text/plain", "Time set");
 }
 
 void drawMenuIcon(int x, int y, byte i, bool inv) {
@@ -647,15 +762,24 @@ void drawTime(int ox) {
   printCenter(wifiTimeSynced ? F("WiFi Sync") : F("No Sync"), ox, 96, 64);
 }
 
+String calcLabel(const char* number, int width) {
+  String label(number);
+  if ((int)label.length() <= width) return label;
+  label += "  ";
+  int offset = (millis() / 450) % label.length();
+  String rotated = label.substring(offset) + label.substring(0,offset);
+  return rotated.substring(0,width);
+}
+
 void drawCalc(int ox) {
   display.drawRoundRect(ox+2, 2, 60, 22, 3, WHITE); display.setTextColor(WHITE); display.setCursor(ox+6, 5); 
   if (oper) { 
-    display.print(op1); display.print(F(" ")); 
+    display.print(calcLabel(op1, 7)); display.print(F(" "));
     if (oper == '*') display.print('x');
     else if (oper == '/') display.print(':');
     else display.print(oper); 
   } 
-  printRight(String(dv), ox+58, 14); 
+  printRight(calcLabel(dv, 9), ox+58, 14);
   display.fillRoundRect(ox+(int)calcX, (int)calcY, 14, cEng?17:20, 3, WHITE);
   for(byte r=0; r<cMaxRows; r++) for(byte c=0; c<4; c++) {
       int x = ox+3+c*15, y = (cEng?26:36)+r*(cEng?19:22); display.drawRoundRect(x, y, 14, cEng?17:20, 3, WHITE);
@@ -701,12 +825,55 @@ void drawWifi(int ox) {
   else if(wSt==W_LIST) {
     printCenter(F("NETS"), ox, 4, 64); display.drawLine(ox,14,ox+64,14,WHITE);
     if(wCt==0) printCenter(F("No signal"), ox, 40, 64);
-    else { for(int i=0; i<wCt; i++) { int y = 18+i*20+(int)wifiSY; if(y>10 && y<120) { if(wSel==i){ display.fillRoundRect(ox+2,y,60,18,3,WHITE); display.setTextColor(BLACK); display.setCursor(ox+5,y+5); String ssid = wNet[i].ssid; if (ssid.length() > 6) { String pad = ssid + F("   "); int l = pad.length(); int s = (millis() / 400) % l; display.print((pad.substring(s) + pad.substring(0, s)).substring(0, 6)); } else display.print(ssid); } else { display.setTextColor(WHITE); display.setCursor(ox+5,y+5); display.print(wNet[i].ssid.substring(0,6)); } } } }
+    for (int i=0; i<wCt; ++i) {
+      int y = 18 + i*20 + (int)wifiSY;
+      if (y <= 10 || y > (isWifiApStarted ? 78 : 110)) continue;
+      bool selected = wSel == i;
+      if (selected) display.fillRoundRect(ox+2,y,60,18,3,WHITE);
+      display.setTextColor(selected ? BLACK : WHITE);
+      display.setCursor(ox+5,y+5);
+      String label = wNet[i].ssid;
+      if (selected && label.length() > 8) {
+        label += "   ";
+        int start = (millis() / 400) % label.length();
+        label = label.substring(start) + label.substring(0,start);
+      }
+      display.print(label.substring(0,8));
+    }
+    if (isWifiApStarted) {
+      display.setTextColor(WHITE);
+      printCenter(F("AP PASS"), ox, 103, 64);
+      printCenter(setupPassword, ox, 115, 64);
+    }
   } else if(wSt==W_KEYBOARD) {
-    display.drawRoundRect(ox+2,10,60,22,4,WHITE); display.setTextColor(WHITE); String s = String(wPwd) + (((millis()/350)%2==0)?"_":" "); printRight(s, ox+56, 17);
-    display.fillRoundRect(ox+(int)vkX, (int)vkY, 16, 16, 3, WHITE); for(byte r=0; r<4; r++) for(byte c=0; c<3; c++) { int x=ox+5+c*18, y=40+r*20; display.drawRoundRect(x,y,16,16,3,WHITE); bool isS = (r==vkR && c==vkC); int col = isS ? BLACK : WHITE; char k = VK[r][c]; display.setTextColor(col); String t = String(k); printCenter(t,x,y+4,16); }
+    display.drawRoundRect(ox+2, 3, 60, 22, 4, WHITE);
+    String visible;
+    for (size_t i=0; i<strlen(wPwd) && i<8; ++i) visible += '*';
+    if ((millis()/350)%2 == 0) visible += '_';
+    printRight(visible, ox+59, 10);
+    display.fillRoundRect(ox+(int)vkX, (int)vkY, 16, 16, 3, WHITE);
+    for (byte r=0; r<5; r++) for (byte c=0; c<3; c++) {
+      int x=ox+5+c*18, y=30+r*19;
+      display.drawRoundRect(x,y,16,16,3,WHITE);
+      display.setTextColor(r==vkR && c==vkC ? BLACK : WHITE);
+      String label;
+      if (r==4) label = c==0 ? "-" : c==2 ? "+" : String(vkPage+1);
+      else if (r==3 && c!=1) label = c==0 ? "<" : ">";
+      else {
+        char key = wifiKey(r,c);
+        if (key) label = key==' ' ? String("sp") : String(key);
+      }
+      printCenter(label,x,y+4,16);
+    }
   } else if(wSt==W_CONNECTING) { display.setTextWrap(true); display.setCursor(ox+2, 2); if (connStep == 1) display.print(F("Connecting...")); else if (connStep == 2) { display.print(F("Host:")); display.setCursor(ox+2, 24); display.print(wNet[wSel].ssid); } display.setTextWrap(false); display.drawRoundRect(ox+7, 56, 50, 6, 3, WHITE); display.fillRoundRect(ox+7, 56, ((millis()/20)%50), 6, 3, WHITE);
-  } else if(wSt==W_CONNECTED) { printCenter(F("Success!"), ox, 20, 64); printCenter(WiFi.localIP().toString(), ox, 50, 64); } else if(wSt==W_FAILED) { printCenter(F("Error/TimeOut"), ox, 36, 64); }
+  } else if (wSt == W_CONNECTED) {
+    printCenter(F("Success!"), ox, 20, 64);
+    String ip = WiFi.localIP().toString();
+    printCenter(ip.substring(0,8), ox, 50, 64);
+    if (ip.length() > 8) printCenter(ip.substring(8), ox, 60, 64);
+  } else if (wSt == W_FAILED) {
+    printCenter(F("Retry?"), ox, 36, 64);
+  }
 }
 
 void drawTBlock(int x, int y) { display.fillRect(x, y, 5, 4, WHITE); }
@@ -840,7 +1007,7 @@ void drawNotes(int ox) {
   }
   else if (nSt == N_LOOK) {
     display.drawRoundRect(ox+2, 2, 60, 124, 2, WHITE); printCenter(notes[nSel].title, ox, 6, 64); display.drawLine(ox+4, 16, ox+60, 16, WHITE);
-    String t = String(notes[nSel].text); int cx = ox+6, cy = 20 - (int)nLookScrollY;
+    String t = String(notes[nSel].text); int cx = ox+6, cy = 20;
     for(int i=0; i<t.length(); i++) { if (cy > 16 && cy < 120) { display.setCursor(cx, cy); display.print(t[i]); } cx += 6; if(cx > ox+52) { cx = ox+6; cy += 10; } }
   }
   else if (nSt == N_DEL) {
@@ -853,6 +1020,7 @@ void drawNotes(int ox) {
   else if (nSt == N_EDIT_TITLE || nSt == N_EDIT_TEXT) {
     display.drawRoundRect(ox+2, 2, 60, 32, 2, WHITE);
     String txt = String(nKbdBuf); if ((millis()/300)%2==0) txt += "_";
+    if (strlen(nKbdBuf) >= 27) txt = txt.substring(9);
     int cursorY = 4; int cursorX = ox+4;
     for(int i=0; i<txt.length(); i++) { display.setCursor(cursorX, cursorY); display.print(txt[i]); cursorX += 6; if(cursorX > ox + 54) { cursorX = ox+4; cursorY += 9; } }
     
@@ -957,18 +1125,14 @@ void runDoomFrame() {
       gun_fired = false;
     }
   } else {
+    display.invertDisplay(false);
     display.setCursor(30, 20);
     display.setTextColor(WHITE);
     display.print(F("YOU DIED"));
     display.setCursor(10, 40);
     display.print(F("SURVIVED: ")); display.print(current_wave); display.print(F(" WAVES"));
     saveScore(16, hiDoom, current_wave);
-    if (btnState[4]) {
-      player.health = 100;
-      player.ammo = 20;
-      current_wave = 1;
-      spawnWave(current_wave);
-    }
+    if (btnState[4]) doomInit();
     return;
   }
 
@@ -1028,7 +1192,10 @@ void runDoomFrame() {
       if (entity[i].state == S_ALERT) sprite = (millis() / 500) % 2;
       else if (entity[i].state == S_FIRING) sprite = 2;
       else if (entity[i].state == S_HIT) sprite = 3;
-      else if (entity[i].state == S_DEAD) sprite = entity[i].timer > 0 ? 3 : 4;
+      else if (entity[i].state == S_DEAD) {
+        if (entity[i].timer == 0) continue;
+        sprite = 3;
+      }
       doomSprite(sprite_screen_x - (int)(16.0 / ty), sprite_screen_y - (int)(8.0 / ty), bmp_imp_bits, bmp_imp_mask, 32, 32, sprite, ty);
       if (entity[i].state != S_DEAD) {
         int marker_y = sprite_screen_y - (int)(12.0 / ty) - 4;
@@ -1079,9 +1246,9 @@ void loopMenu() {
     else if(activeApp==M_WIFI) {
       wSt=W_START_SCAN;
       if(!isWifiApStarted) {
-        WiFi.softAP("ESP32-C3-Clock", ""); 
-        server.on("/", handleRoot); server.on("/set", handleSetTime); server.begin();
-        isWifiApStarted = true;
+        snprintf(setupPassword, sizeof(setupPassword), "%08lu", (unsigned long)(esp_random() % 100000000));
+        isWifiApStarted = WiFi.softAP("ESP32-C3-Clock", setupPassword);
+        if (isWifiApStarted) server.begin();
       }
     }
     else if(activeApp==M_TETRIS) tetrisInit();
@@ -1093,7 +1260,7 @@ void loopMenu() {
         isBleStarted = true; 
       }
     }
-    else if(activeApp==M_DOOM) doomInit();
+    else if(activeApp==M_ADXL) adxlSt = ADXL_MENU;
     else if(activeApp==M_NOTES) notesInit();
     else if(activeApp==M_MATH) mathInit();
   }
@@ -1107,7 +1274,10 @@ void loopCalc() {
 }
 
 void loopRacer() {
-  if (rGameOver) { if(bp(4)) racerInit(); return; }
+  if (rGameOver && bp(4)) racerInit();
+}
+
+void updateRacer() {
   readADXL();
   rX -= (adxlX / 15.0); 
   if (rX < 5) rX = 5; if (rX > 49) rX = 49;
@@ -1124,25 +1294,66 @@ void loopRacer() {
 }
 
 void loopWifi() {
-  if(wSt==W_START_SCAN){ WiFi.disconnect(); WiFi.scanNetworks(true); wSt=W_SCANNING; }
-  else if(wSt==W_SCANNING){ int r=WiFi.scanComplete(); if(r>=0){ wCt=min(r,12); for(int i=0; i<wCt; i++){ wNet[i].ssid=WiFi.SSID(i); wNet[i].rssi=WiFi.RSSI(i); } WiFi.scanDelete(); wSel=0; targetWifiSY=0; wSt=W_LIST; } }
-  else if(wSt==W_LIST){
-    if(bp(0) || bp(2)) { if(wSel>0)wSel--; targetWifiSY=-wSel*20; } if(bp(1) || bp(3)) { if(wSel<wCt-1)wSel++; targetWifiSY=-wSel*20; }
-    if(bp(4) && wCt>0) { wPwd[0]=0; vkR=0; vkC=0; targetVkX=5; targetVkY=40; wSt=W_KEYBOARD; }
-  }
-  else if(wSt==W_KEYBOARD){
-    if(bp(0)) vkR=(vkR+3)%4; if(bp(1)) vkR=(vkR+1)%4; if(bp(2)) vkC=(vkC+2)%3; if(bp(3)) vkC=(vkC+1)%3; targetVkX=5+vkC*18; targetVkY=40+vkR*20;
-    if(bp(4)){ char p=VK[vkR][vkC]; if(p=='<'){ int l=strlen(wPwd); if(l>0) wPwd[l-1]=0; } else if(p=='>'){ WiFi.begin(wNet[wSel].ssid.c_str(), wPwd); wTm = millis(); wSt = W_CONNECTING; connStep = 1; } else { int l=strlen(wPwd); if(l<14){ wPwd[l]=p; wPwd[l+1]=0; } } }
-  }
-  else if(wSt==W_CONNECTING){ 
-    unsigned long elapsed = millis() - wTm; if (elapsed < 2500) connStep = 1; else connStep = 2; 
-    if(WiFi.status() == WL_CONNECTED) { 
-      configTzTime("MSK-3", "pool.ntp.org"); 
-      wifiTimeSynced = true; 
-      if (elapsed >= 4000) wSt = W_CONNECTED; 
-    } else if (elapsed > 16000) { WiFi.disconnect(); wSt = W_FAILED; } 
-  }
-  else if(wSt==W_CONNECTED || wSt==W_FAILED){ if(bp(4)) wSt=W_START_SCAN; }
+  if (wSt == W_START_SCAN) {
+    int status = WiFi.scanNetworks(true);
+    wSt = status == WIFI_SCAN_FAILED ? W_FAILED : W_SCANNING;
+  } else if (wSt == W_SCANNING) {
+    int count = WiFi.scanComplete();
+    if (count == WIFI_SCAN_RUNNING) return;
+    if (count < 0) { wSt = W_FAILED; return; }
+    wCt = min(count, 12);
+    for (int i = 0; i < wCt; ++i) {
+      wNet[i].ssid = WiFi.SSID(i);
+      wNet[i].rssi = WiFi.RSSI(i);
+    }
+    WiFi.scanDelete();
+    wSel = 0;
+    targetWifiSY = wifiSY = 0;
+    wSt = W_LIST;
+  } else if (wSt == W_LIST) {
+    if ((bp(0) || bp(2)) && wSel > 0) --wSel;
+    if ((bp(1) || bp(3)) && wSel + 1 < wCt) ++wSel;
+    targetWifiSY = -wSel * 20;
+    if (bp(4)) {
+      if (!wCt) { wSt = W_START_SCAN; return; }
+      wPwd[0] = 0;
+      vkPage = vkR = vkC = 0;
+      targetVkX = 5; targetVkY = 30;
+      wSt = W_KEYBOARD;
+    }
+  } else if (wSt == W_KEYBOARD) {
+    if (bp(0)) vkR = (vkR + 4) % 5;
+    if (bp(1)) vkR = (vkR + 1) % 5;
+    if (bp(2)) vkC = (vkC + 2) % 3;
+    if (bp(3)) vkC = (vkC + 1) % 3;
+    targetVkX = 5 + vkC * 18;
+    targetVkY = 30 + vkR * 19;
+    if (!bp(4)) return;
+    size_t len = strlen(wPwd);
+    if (vkR == 4) {
+      vkPage = (vkPage + (vkC == 0 ? KEY_PAGES - 1 : 1)) % KEY_PAGES;
+    } else if (vkR == 3 && vkC == 0) {
+      if (len) wPwd[len - 1] = 0;
+    } else if (vkR == 3 && vkC == 2) {
+      WiFi.disconnect();
+      WiFi.begin(wNet[wSel].ssid.c_str(), wPwd);
+      memset(wPwd, 0, sizeof(wPwd));
+      wTm = millis(); wSt = W_CONNECTING; connStep = 1;
+    } else if (len < sizeof(wPwd) - 1) {
+      wPwd[len] = wifiKey(vkR, vkC);
+      wPwd[len + 1] = 0;
+    }
+  } else if (wSt == W_CONNECTING) {
+    unsigned long elapsed = millis() - wTm;
+    connStep = elapsed < 2500 ? 1 : 2;
+    if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == wNet[wSel].ssid) {
+      configTzTime("MSK-3", "pool.ntp.org");
+      wSt = W_CONNECTED;
+    } else if (elapsed > 16000) {
+      WiFi.disconnect();
+      wSt = W_FAILED;
+    }
+  } else if (bp(4)) wSt = W_START_SCAN;
 }
 
 void loopTetris() {
@@ -1168,29 +1379,39 @@ void loopBlocks() {
 
 void loopSnake() {
   if(snkDead) { if(bp(4)) snakeInit(); return; }
-  if(bp(2) && snkDX != 1) { snkDX = -1; snkDY = 0; } if(bp(3) && snkDX != -1) { snkDX = 1; snkDY = 0; }
-  if(bp(0) && snkDY != 1) { snkDX = 0; snkDY = -1; } if(bp(1) && snkDY != -1) { snkDX = 0; snkDY = 1; }
-  
+  if (!snakeTurned) {
+    if (snkDX == 0 && (bp(2) || bp(3))) {
+      snkDX = bp(2) ? -1 : 1; snkDY = 0; snakeTurned = true;
+    } else if (snkDY == 0 && (bp(0) || bp(1))) {
+      snkDY = bp(0) ? -1 : 1; snkDX = 0; snakeTurned = true;
+    }
+  }
+
   int speed = max(40, 250 - snkScore * 15);
   
   if(millis() - snkTk > speed) {
     snkTk = millis();
+    snakeTurned = false;
     int8_t nx = snk[0].x + snkDX, ny = snk[0].y + snkDY;
     if(nx < 0 || nx > 14 || ny < 0 || ny > 26) { snkDead = true; saveScore(12, hiSnake, snkScore); return; }
-    for(int i=0; i<snkLen; i++) if(snk[i].x == nx && snk[i].y == ny) { snkDead = true; saveScore(12, hiSnake, snkScore); return; }
+    bool eating = nx == snkFX && ny == snkFY;
+    bool growing = eating && snkLen < 100;
+    for(int i=0; i<snkLen - (growing ? 0 : 1); i++) if(snk[i].x == nx && snk[i].y == ny) { snkDead = true; saveScore(12, hiSnake, snkScore); return; }
     
-    if(nx == snkFX && ny == snkFY) { if(snkLen < 100) snkLen++; snkScore++; sSpawnFood(); }
+    if (growing) snkLen++;
     for(int i = snkLen-1; i > 0; i--) snk[i] = snk[i-1];
     snk[0].x = nx; snk[0].y = ny;
+    if (eating) { snkScore++; sSpawnFood(); }
   }
 }
 
 void loopBLE() {
-  if (!isBleConnected || millis() - lastBleTick < 8) return;
+  if (!isBleConnected) { lastMouseButtons = 0; mouseWasMoving = false; return; }
+  if (millis() - lastBleTick < 8) return;
   lastBleTick = millis();
   readADXL();
 
-  int8_t moveX = 0, moveY = 0, wheel = 0;
+  int moveX = 0, moveY = 0, wheel = 0;
   if (abs(adxlX) > DEADZONE) moveX = -(adxlX / SENSITIVITY); 
   if (abs(adxlY) > DEADZONE) moveY = (adxlY / SENSITIVITY); 
   moveX = constrain(moveX, -127, 127); moveY = constrain(moveY, -127, 127);
@@ -1233,11 +1454,12 @@ void loopADXL() {
     if (millis() - lastBleTick < 40) return;
     lastBleTick = millis(); readADXL(); 
   }
-  else if (adxlSt == ADXL_BALLS) {
-    if (bp(4)) adxlSt = ADXL_MENU;
-    
+  else if (adxlSt == ADXL_BALLS && bp(4)) adxlSt = ADXL_MENU;
+}
+
+void updateBalls() {
     readADXL();
-    int16_t jerk_x = adxlX - prev_raw_x; int16_t jerk_y = adxlY - prev_raw_y;
+    float jerk_x = adxlX - prev_raw_x; float jerk_y = adxlY - prev_raw_y;
     prev_raw_x = adxlX; prev_raw_y = adxlY;
 
     float activity = sqrt(jerk_x * jerk_x + jerk_y * jerk_y);
@@ -1304,7 +1526,6 @@ void loopADXL() {
         }
       }
     }
-  }
 }
 
 void loopDoom() {
@@ -1323,26 +1544,27 @@ void loopNotes() {
     nSelAnimY = ease(nSelAnimY, nSel * 16, 0.4);
     
     if (bp(4)) {
-      if (nSel == activeCount) { 
-        strcpy(nKbdBuf, ""); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TITLE;
+      if (nSel == activeCount) {
+        draft = Note{};
+        nKbdBuf[0] = 0; nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TITLE;
       } else { nActSel = 0; nSt = N_ACTION; }
     }
   }
   else if (nSt == N_ACTION) {
     if (bp(0)) { if (nActSel > 0) nActSel--; } if (bp(1)) { if (nActSel < 4) nActSel++; }
-    if (bp(2)) { nSt = N_LIST; saveNotes(); }
+    if (bp(2)) { nSt = N_LIST; return; }
     nActAnimY = ease(nActAnimY, nActSel * 13, 0.4);
     
     if (bp(4)) {
-      if (nActSel == 0) { strcpy(nKbdBuf, notes[nSel].text); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TEXT; } 
-      else if (nActSel == 1) { strcpy(nKbdBuf, notes[nSel].title); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TITLE; } 
-      else if (nActSel == 2) { nLookScrollY = 0; nSt = N_LOOK; } 
+      draft = notes[nSel];
+      if (nActSel == 0) { strcpy(nKbdBuf, draft.text); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TEXT; }
+      else if (nActSel == 1) { strcpy(nKbdBuf, draft.title); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TITLE; }
+      else if (nActSel == 2) { nSt = N_LOOK; }
       else if (nActSel == 3) { nActSel = 0; nSt = N_DEL; } 
       else if (nActSel == 4) { notes[nSel].isTicked = !notes[nSel].isTicked; nSt = N_LIST; saveNotes(); }
     }
   }
   else if (nSt == N_LOOK) {
-    if (bp(0)) { if (nLookScrollY > 0) nLookScrollY -= 10; } if (bp(1)) { nLookScrollY += 10; }
     if (bp(2) || bp(4)) { nSt = N_ACTION; }
   }
   else if (nSt == N_DEL) {
@@ -1351,7 +1573,7 @@ void loopNotes() {
       if (nActSel == 1) { 
         notes[nSel].inUse = false;
         for (int i = nSel; i < MAX_NOTES - 1; i++) notes[i] = notes[i + 1];
-        notes[MAX_NOTES - 1].inUse = false;
+        notes[MAX_NOTES - 1] = Note{};
         if (nSel > 0) nSel--; saveNotes();
       }
       nSt = N_LIST;
@@ -1366,10 +1588,20 @@ void loopNotes() {
       int len = strlen(nKbdBuf);
       if (c == 'V') { 
         if (nSt == N_EDIT_TITLE) {
-          strcpy(notes[nSel].title, len > 0 ? nKbdBuf : "note");
-          strcpy(nKbdBuf, notes[nSel].text); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TEXT; 
+          strcpy(draft.title, len > 0 ? nKbdBuf : "note");
+          if (draft.inUse) {
+            notes[nSel] = draft;
+            nSt = N_LIST;
+            saveNotes();
+          } else {
+            nKbdBuf[0] = 0;
+            nKbdX = nKbdY = 0;
+            nSt = N_EDIT_TEXT;
+          }
         } else {
-          strcpy(notes[nSel].text, nKbdBuf); notes[nSel].inUse = true;
+          strcpy(draft.text, nKbdBuf);
+          draft.inUse = true;
+          notes[nSel] = draft;
           nSt = N_LIST; saveNotes(); 
         }
       } else if (c == 'X') { nSt = N_LIST; } 
@@ -1394,20 +1626,26 @@ void loopMath() {
 unsigned long lastRender = 0;
 
 void setup() {
-  setCpuFrequencyMhz(160); // Максимальный разгон процессора ESP32-C3
-  Serial.begin(115200); 
+  setCpuFrequencyMhz(160);
+  Serial.begin(115200);
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/set", HTTP_POST, handleSetTime);
+  sntp_set_time_sync_notification_cb([](struct timeval*) { wifiTimeSynced = true; });
   Wire.begin(8, 9); 
-  Wire.setClock(800000);   // Разгон шины I2C для быстрой передачи буфера OLED
+  Wire.setClock(400000);
   
   for (byte i=0; i<5; i++) pinMode(PINS[i], INPUT_PULLUP);
-  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) while(1);
+  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C, true, false)) {
+    Serial.println("OLED init failed");
+    while (true) delay(1000);
+  }
   
   display_buf = display.getBuffer(); 
   display.setRotation(3); 
   display.setTextWrap(false);
   
-  EEPROM.begin(512); 
-  loadScoresAndNotes(); 
+  if (EEPROM.begin(512)) loadScoresAndNotes();
+  else Serial.println("EEPROM unavailable, changes will not persist");
   randomSeed(analogRead(2));
 
   adxlInit(); 
@@ -1417,11 +1655,11 @@ void loop() {
   updateClock(); 
   if(isWifiApStarted) server.handleClient(); 
   updateButtons(); 
-  yield();
+  delay(1); // Give the idle task time even when the OLED transfer exceeds 16 ms.
 
   if (selLongTriggeredNow) { 
     display.invertDisplay(false); 
-    if (activeApp == M_BLOCKS && bState == B_PLACE) { bState = B_SELECT; } 
+    if (targetCameraX > 0 && activeApp == M_BLOCKS && bState == B_PLACE) { bState = B_SELECT; }
     else if (targetCameraX > 0) {
        if (activeApp == M_BLE && isBleConnected && input != nullptr) {
            uint8_t releaseMsg[] = {0, 0, 0, 0}; input->setValue(releaseMsg, sizeof(releaseMsg)); input->notify(); lastMouseButtons = 0;
@@ -1431,7 +1669,18 @@ void loop() {
            doomRunning = false;
        }
        targetCameraX = 0; 
-       if (activeApp == M_WIFI) { for(int i=0; i<12; i++) wNet[i].ssid = ""; wCt = 0; wSt = W_START_SCAN; }
+       if (activeApp == M_WIFI) {
+         if (isWifiApStarted) {
+           server.stop();
+           WiFi.softAPdisconnect(true);
+           isWifiApStarted = false;
+         }
+         if (wSt == W_CONNECTING) WiFi.disconnect();
+         WiFi.scanDelete();
+         memset(wPwd, 0, sizeof(wPwd));
+         for (int i=0; i<12; i++) wNet[i].ssid = "";
+         wCt = 0; wSt = W_START_SCAN;
+       }
     }
   }
 
@@ -1447,17 +1696,20 @@ void loop() {
     }
   }
 
-  updateAnimations();
-
-  // Строгий неблокирующий таймер для стабильных 60 FPS (16 мс)
+  // Обновляем анимации и физику только при отрисовке кадра.
   if (millis() - lastRender >= 16) {
-    lastRender = millis(); 
+    lastRender = millis();
+    updateAnimations();
+    if (targetCameraX == 64 && cameraX > 59.0) {
+      if (activeApp == M_RACER && !rGameOver) updateRacer();
+      if (activeApp == M_ADXL && adxlSt == ADXL_BALLS) updateBalls();
+    }
     
-    bool isDoomFull = (activeApp == M_DOOM && cameraX > 63.0);
+    bool isDoomFull = (activeApp == M_DOOM && cameraX == 64);
     
     if (!isDoomFull) display.clearDisplay();
 
-    if (cameraX < 63.0) drawMenu(-(int)cameraX);
+    if (cameraX < 64.0) drawMenu(-(int)cameraX);
 
     if (cameraX > 1.0) {
       int aOx = 64 - (int)cameraX; 
