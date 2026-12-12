@@ -24,7 +24,11 @@ pio run --target upload
 
 The project uses the ESP32-C3 DevKitM-1 board profile with the SuperMini pins above, Arduino-ESP32 2.0.17 and the 3 MB Huge APP partition layout without OTA. Back up important flash data before changing partition layouts. The default 1.25 MB application partition is too small for this build.
 
-For Arduino IDE, put `Esp32os.ino`, `PocketUI.h`, `CalculatorUI.h`, `Orbit.h`, `Arcade.h` and `Arena.h` together in an `Esp32os` directory, install the core and libraries listed in `platformio.ini`, select ESP32C3 Dev Module, 4 MB flash and Huge APP. The tested build uses PlatformIO.
+### Arduino IDE
+
+1. Download [Esp32os.ino](Esp32os.ino) with **Download raw file**. Open it in Arduino IDE and accept the prompt to create an `Esp32os` folder. This is the only project file needed for the board.
+2. In Boards Manager install **esp32 by Espressif Systems 2.0.17**. In Library Manager install **Adafruit GFX Library 1.12.1**, **Adafruit SSD1306 2.5.15** and **Adafruit BusIO 1.17.4**.
+3. Select **ESP32C3 Dev Module**, **160 MHz**, **4 MB** and **Huge APP (3MB No OTA/1MB SPIFFS)**. Click **Verify** before uploading.
 
 ## Pocket shell
 

@@ -1,10 +1,21 @@
+/*
+  TRXN Pocket OS  |  ESP32-C3 SuperMini  |  main 7935dc7
+  Весь проект в одном скетче. Откройте его в Arduino IDE.
+  Плата ESP32C3 Dev Module, 160 MHz, Flash Size 4MB.
+  Partition Scheme — Huge APP (3MB No OTA/1MB SPIFFS).
+  Пакет плат esp32 от Espressif Systems 2.0.17.
+  Библиотеки из Library Manager
+    Adafruit GFX Library 1.12.1
+    Adafruit SSD1306 2.5.15
+    Adafruit BusIO 1.17.4
+  I2C SDA 8, SCL 9. Кнопки вверх, вниз, влево, вправо, OK — GPIO 0, 1, 3, 4, 5.
+  Удерживайте OK 0,6 секунды в приложении для выхода, в меню для открытия настроек.
+*/
+
 #include <Arduino.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
-#include "PocketUI.h"
-#include "Orbit.h"
-#include "CalculatorUI.h"
-#include "Arcade.h"
+#include <Adafruit_SSD1306.h>
 #include <EEPROM.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -46,12 +57,13 @@ struct Entity { uint16_t uid; uint8_t type; double x, y; uint8_t state; int heal
 enum NoteState { N_LIST, N_ACTION, N_EDIT_TITLE, N_EDIT_TEXT, N_DEL, N_LOOK };
 struct Note { char title[12]; char text[32]; bool isTicked; bool inUse; };
 
+namespace arcade { enum Badge { FLAG, BRICKS, FRUIT, BOLT }; }
 enum MathState { MG_PLAY, MG_OVER, MG_WIN };
 enum AdxlState { ADXL_MENU, ADXL_CUBE, ADXL_BALLS, ADXL_LEVEL };
 struct Ball { float x, y; float vx, vy; float radius; float mass; };
 
 // ─── 2. ПРОТОТИПЫ ФУНКЦИЙ ────────────────────────────────────────────────────
-void drawMenu(int ox); void drawTime(int ox); void drawCalc(int ox); void drawRacer(int ox); 
+void drawMenu(int ox); void drawTime(int ox); void drawCalc(int ox); void drawRacer(int ox);
 void drawWifi(int ox); void drawTetris(int ox);
 void drawSnake(int ox); void drawBLE(int ox); void drawADXL(int ox);
 void drawNotes(int ox); void drawMath(int ox);
@@ -66,14 +78,14 @@ void handleRoot(); void handleSetTime();
 
 // ─── 3. ГЛОБАЛЬНЫЕ ОБЪЕКТЫ И ПИНЫ ────────────────────────────────────────────
 Adafruit_SSD1306 display(128, 64, &Wire, -1, 400000, 400000);
-uint8_t* display_buf; 
+uint8_t* display_buf;
 WebServer server(80);
 
 bool isBleStarted = false;
 bool isWifiApStarted = false;
 char setupPassword[9];
 
-const byte PINS[5] = {0, 1, 3, 4, 5}; 
+const byte PINS[5] = {0, 1, 3, 4, 5};
 AppMode activeApp = M_TIME;
 byte mSel = 0;
 const byte NUM_APPS=11;
@@ -95,6 +107,472 @@ uint32_t bootAt, toastAt;
 const char* toastText=nullptr;
 void notifyUser(const char* msg){ toastText=msg; toastAt=millis(); }
 
+
+
+// ----- PocketUI -----
+// Shared drawing primitives for the 64 x 128 portrait viewport.
+extern Adafruit_SSD1306 display;
+namespace ui {
+inline void text(int x, int y, const String& s) {
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(x, y);
+  display.print(s);
+}
+
+inline void center(int ox, int y, const String& s) {
+  ui::text(ox + (64 - 6 * (int)s.length()) / 2, y, s);
+}
+
+// Invert the finished pixels so text stays legible while the cursor slides.
+inline void focus(int x, int y, int w, int h) {
+  display.fillRoundRect(x, y, w, h, 3, SSD1306_INVERSE);
+}
+
+inline void title(int ox, const String& s) {
+  ui::center(ox, 3, s);
+  display.fillRoundRect(ox+2,13,16,2,1,SSD1306_WHITE);
+  for(int x=21;x<63;x+=3) display.drawPixel(ox+x,14,SSD1306_WHITE);
+}
+
+inline void tab(int ox, int y, const String& label) {
+  ui::center(ox, y, label);
+  for (int i=0; i<4; ++i) {
+    display.drawPixel(ox+2+i, y+3-i, SSD1306_WHITE);
+    display.drawPixel(ox+2+i, y+3+i, SSD1306_WHITE);
+    display.drawPixel(ox+61-i, y+3-i, SSD1306_WHITE);
+    display.drawPixel(ox+61-i, y+3+i, SSD1306_WHITE);
+  }
+}
+
+inline void signal(int x, int y, int level) {
+  for (int i=0; i<4; ++i) {
+    int height = i<level ? i*2+2 : 1;
+    display.fillRect(x+3*i, y+8-height, 2, height, SSD1306_WHITE);
+  }
+}
+
+inline String digits(int n) {
+  return n < 10 ? String("0") + String(n) : String(n);
+}
+
+inline String ticker(String s, int width) {
+  if ((int)s.length() <= width) return s;
+  s += "   ";
+  int start = (millis()/380) % s.length();
+  String shifted = s.substring(start) + s.substring(0,start);
+  return shifted.substring(0,width);
+}
+
+inline void meter(int ox, int y, int value, int total) {
+  int fill=60*constrain(value,0,total)/total;
+  for(int i=0;i<60;i+=3){
+    int h=i<fill ? 5 : 1;
+    display.fillRect(ox+2+i,y+(5-h)/2,2,h,SSD1306_WHITE);
+  }
+}
+}
+
+
+// ----- Orbit -----
+// Twelve significant bits per row, MSB first. Shared by the dock and empty states.
+namespace orbit {
+const uint16_t glyphs[][12] PROGMEM = {
+ {0x1f8,0x306,0x606,0xc23,0x821,0x861,0x831,0xc19,0x603,0x306,0x1fc,0x078},
+ {0x7fe,0xc03,0x8f9,0x801,0xfff,0x801,0xb6d,0x801,0xb6d,0x809,0xb69,0x7fe},
+ {0x3fc,0x606,0x4f2,0xfff,0xc03,0x7fe,0x666,0x666,0xfff,0xc03,0x7fe,0x606},
+ {0x000,0x1f8,0x7fe,0xe07,0x9f9,0x3fc,0x606,0x0f0,0x198,0x060,0x060,0x000},
+ {0x1c0,0x140,0x77c,0x404,0x7fc,0,0x007,0x705,0x507,0x77f,0x455,0x7ff},
+ {0x3fe,0x623,0x42b,0x63e,0x300,0x1fc,0x006,0x7e2,0xc06,0x7fc,0x006,0x03c},
+ {0x0c0,0x060,0x1f8,0x324,0x666,0x466,0x422,0x7fe,0x402,0x402,0x606,0x3fc},
+ {0x060,0x198,0x606,0xc03,0xb0d,0x8f1,0x861,0x861,0xc63,0x36c,0x0f0,0x060},
+ {0x402,0xe07,0xfff,0x7fe,0x7fe,0x219,0x10a,0x7fe,0x366,0x3fc,0x154,0x154},
+ {0x7f0,0x898,0x88c,0x8fc,0x804,0xbe4,0x804,0xbf4,0x804,0xb84,0x804,0x7fc},
+ {0x200,0x200,0xf8f,0x200,0x200,0x000,0x707,0xd98,0x198,0x300,0x018,0x318},
+};
+inline void icon(int x,int y,int id,int scale=1){
+  for(int r=0;r<12;r++)
+    for(int c=0;c<12;c++)
+      if(glyphs[id][r] & (0x800>>c))
+        display.fillRect(x+c*scale,y+r*scale,scale,scale,SSD1306_WHITE);
+}
+// Geometric cut-corner digits, 5 x 7.
+const byte figures[][7] PROGMEM={
+ {14,27,27,27,27,27,14},{6,14,6,6,6,6,15},{30,3,3,14,24,24,31},
+ {30,3,3,14,3,3,30},{3,7,15,27,31,3,3},{31,24,24,30,3,3,30},
+ {14,24,24,30,27,27,14},{31,3,6,6,12,12,12},{14,27,27,14,27,27,14},{14,27,27,15,3,3,14}
+};
+inline void pair(int ox,int y,int n){
+  for(int i=0;i<2;i++) for(int r=0;r<7;r++) for(int c=0;c<5;c++)
+    if(figures[i?n%10:n/10][r]&(16>>c))
+      display.fillRect(ox+5+i*30+c*5,y+r*5,5,5,SSD1306_WHITE);
+}
+}
+
+
+// ----- CalculatorUI -----
+// Hand-drawn key legends. Bits run from left to right, high bit first.
+// Keep the two layouts on the same baseline so the digits never move.
+namespace calcui {
+constexpr int pitch=16, size=14;
+inline int top(bool science){return science ? 30 : 46;}
+inline int keyX(int col){return 1+col*pitch;}
+inline int keyY(int row,bool science){return top(science)+row*pitch;}
+
+// Six by eight, with heavy verticals and one-pixel crossbars.
+const byte digits[10][8] PROGMEM = {
+  {0x1e,0x33,0x33,0x33,0x33,0x33,0x33,0x1e},
+  {0x0c,0x1c,0x3c,0x0c,0x0c,0x0c,0x0c,0x1e},
+  {0x1e,0x33,0x03,0x06,0x0c,0x18,0x30,0x3f},
+  {0x3e,0x03,0x03,0x0e,0x03,0x03,0x33,0x1e},
+  {0x06,0x0e,0x1e,0x36,0x26,0x3f,0x06,0x06},
+  {0x3f,0x30,0x30,0x3e,0x03,0x03,0x33,0x1e},
+  {0x0e,0x18,0x30,0x3e,0x33,0x33,0x33,0x1e},
+  {0x3f,0x03,0x06,0x06,0x0c,0x0c,0x18,0x18},
+  {0x1e,0x33,0x33,0x1e,0x33,0x33,0x33,0x1e},
+  {0x1e,0x33,0x33,0x33,0x1f,0x03,0x06,0x1c}
+};
+
+struct Mark { char code; byte width,height; uint16_t rows[10]; };
+const Mark marks[] PROGMEM = {
+  {'/',8,8, {0x18,0x18,0,0xff,0xff,0,0x18,0x18}},
+  {'*',8,8, {0x0c3,0x066,0x03c,0x018,0x018,0x03c,0x066,0x0c3}},
+  {'-',8,2, {0xff,0xff}},
+  {'+',8,8, {0x18,0x18,0x18,0xff,0xff,0x18,0x18,0x18}},
+  {'=',8,6, {0xff,0xff,0,0,0xff,0xff}},
+  {'C',10,7, {0x18e,0x251,0x250,0x3d0,0x250,0x251,0x24e}},
+  {'.',2,8, {0,0,0,0,0,0,3,3}},
+  {'<',10,8,{0x07f,0x081,0x129,0x211,0x211,0x129,0x081,0x07f}},
+  {'n',8,10,{0x18,0x18,0x7e,0x7e,0x18,0x18,0,0,0x7e,0x7e}},
+  {'f',10,9, {0x038,0x064,0x060,0x1f8,0x0c0,0x0c9,0x0c6,0x0c6,0x389}},
+  {'R',10,8, {0x01f,0x030,0x030,0x030,0x360,0x160,0x0c0,0x0c0}},
+  {'^',10,9, {0x007,0x001,0x007,0x214,0x127,0x0c0,0x0c0,0x120,0x210}},
+  {'S',10,7, {0x020,0x000,0x38e,0x229,0x3a9,0x0a9,0x3a9}},
+  {'T',11,5, {0x777,0x454,0x457,0x451,0x777}},
+};
+
+template<typename T>
+inline void stamp(int x,int y,const T* rows,int w,int h,int scale=1){
+  for(int j=0;j<h;j++){
+    unsigned bits=rows[j];
+    for(int i=0;i<w;i++){
+      if(bits & (1u<<(w-1-i)))
+        display.fillRect(x+i*scale,y+j*scale,scale,scale,SSD1306_WHITE);
+    }
+  }
+}
+
+inline void legend(int x,int y,char code){
+  if(code>='0' && code<='9'){
+    stamp(x+4,y+3,digits[code-'0'],6,8);
+    return;
+  }
+  for(const auto& symbol:marks){
+    if(symbol.code!=code)continue;
+    stamp(x+(size-symbol.width)/2,y+(size-symbol.height)/2,
+          symbol.rows,symbol.width,symbol.height);
+    return;
+  }
+}
+
+// Draw the moving fill over the legends first, then outline every key.
+// This keeps a continuous silhouette even on the selected key's corners.
+inline void keycaps(int ox,int rows,int x,int y,bool pressed){
+  if(pressed)display.fillRoundRect(ox+x+1,y+1,size-2,size-2,2,SSD1306_INVERSE);
+  else ui::focus(ox+x,y,size,size);
+  for(int r=0;r<rows;r++)for(int c=0;c<4;c++){
+    int left=keyX(c), up=keyY(r,rows==6);
+    if(pressed && x==left && y==up)continue;
+    display.drawRoundRect(ox+left,up,size,size,3,SSD1306_WHITE);
+  }
+}
+
+// Tiny numeric face for the working line and long results. A 15-byte
+// scientific result fits without scrolling or hiding the exponent.
+const byte small[][5] PROGMEM = {
+  {7,5,5,5,7},{2,6,2,2,7},{7,1,7,4,7},{7,1,3,1,7},{5,5,7,1,1},
+  {7,4,7,1,7},{7,4,7,5,7},{7,1,2,2,2},{7,5,7,5,7},{7,5,7,1,7},
+  {2,2,7,2,2},{0,0,7,0,0},{0,5,2,5,0},{2,0,7,0,2},{0,0,0,0,2},
+  {7,4,6,4,7},{6,5,6,5,5},{0,7,0,7,0},
+  {7,4,7,1,7},{7,2,2,2,7},{5,7,7,7,5},{7,4,4,4,7},{7,5,5,5,7},
+  {1,1,5,3,2},{7,1,7,4,7},{7,4,6,4,7}
+};
+inline void expression(int right,int y,const char* s,int limit){
+  const char alphabet[]="0123456789+-*/.eR=SINCOv^E";
+  int n=strlen(s);
+  int offset=0;
+  if(n>limit){
+    int travel=n-limit;
+    int phase=(millis()/400)%(travel*2+6);
+    offset=constrain(min(phase-2,2*travel+3-phase),0,travel);
+    n=limit;
+  }
+  int x=right-n*4+1;
+  for(int i=0;i<n;i++,x+=4){
+    const char* p=strchr(alphabet,s[i+offset]);
+    if(s[i+offset]=='^'){
+      static const byte exponent[]={6,1,2,7};
+      stamp(x+1,y-2,exponent,3,4);
+    }else if(p)stamp(x,y,small[p-alphabet],3,5);
+    if(s[i+offset]=='v' && !i)display.drawLine(x+2,y,x+3,y,SSD1306_WHITE);
+  }
+}
+
+// A separate 12 x 20 face for the main readout avoids scaling up the
+// small key legends. Curves and diagonals are cut on the OLED pixel grid.
+const uint16_t large[10][20] PROGMEM={
+  {0x0f0,0x3fc,0x7fe,0x70e,0xf0f,0xf0f,0xf0f,0xf0f,0xf0f,0xf0f,
+   0xf0f,0xf0f,0xf0f,0xf0f,0xf0f,0xf0f,0x70e,0x7fe,0x3fc,0x0f0},
+  {0x030,0x070,0x0f0,0x1f0,0x3f0,0x7f0,0x6f0,0x4f0,0x0f0,0x0f0,
+   0x0f0,0x0f0,0x0f0,0x0f0,0x0f0,0x0f0,0x0f0,0x7fe,0x7fe,0x7fe},
+  {0x1f8,0x3fc,0x7fe,0xf0f,0xf0f,0xf0f,0x00f,0x01e,0x03e,0x07c,
+   0x0f8,0x1f0,0x3e0,0x7c0,0x780,0xf00,0xf00,0xfff,0xfff,0xfff},
+  {0x1f8,0x3fc,0x7fe,0xf0f,0xf0f,0x00f,0x00f,0x01e,0x0fc,0x0f8,
+   0x0fc,0x01e,0x00f,0x00f,0x00f,0xf0f,0xf0f,0x7fe,0x3fc,0x1f8},
+  {0x01e,0x03e,0x03e,0x07e,0x0fe,0x0fe,0x1fe,0x1de,0x39e,0x39e,
+   0x71e,0x71e,0xe1e,0xfff,0xfff,0xfff,0x01e,0x01e,0x01e,0x01e},
+  {0xfff,0xfff,0xfff,0xf00,0xf00,0xf00,0xf00,0xff8,0xffc,0xffe,
+   0x01f,0x00f,0x00f,0x00f,0x00f,0xf0f,0xf0f,0x7fe,0x3fc,0x1f8},
+  {0x03e,0x0fe,0x1fe,0x3c0,0x780,0x780,0xf00,0xf00,0xff8,0xffc,
+   0xffe,0xf0f,0xf0f,0xf0f,0xf0f,0xf0f,0xf0f,0x7fe,0x3fc,0x1f8},
+  {0xfff,0xfff,0xfff,0x00f,0x01e,0x01e,0x03c,0x03c,0x078,0x078,
+   0x0f0,0x0f0,0x0f0,0x1e0,0x1e0,0x1e0,0x1e0,0x1e0,0x1e0,0x1e0},
+  {0x1f8,0x3fc,0x7fe,0xf0f,0xf0f,0xf0f,0xf0f,0x70e,0x7fe,0x3fc,
+   0x7fe,0x70e,0xf0f,0xf0f,0xf0f,0xf0f,0xf0f,0x7fe,0x3fc,0x1f8},
+  {0x1f8,0x3fc,0x7fe,0xf0f,0xf0f,0xf0f,0xf0f,0xf0f,0xf0f,0x7ff,
+   0x3ff,0x1ff,0x00f,0x00f,0x01e,0x01e,0x03c,0x7f8,0x7f0,0x7c0}
+};
+
+// Four by seven digits for a full 12-character input. Keep the
+// decimal point on the baseline, including in the history list.
+const byte condensed[][7] PROGMEM={
+  {6,9,9,9,9,9,6},{2,6,10,2,2,2,7},{6,9,1,2,4,8,15},
+  {14,1,1,6,1,1,14},{2,6,10,10,15,2,2},{15,8,8,14,1,9,6},
+  {6,8,8,14,9,9,6},{15,1,1,2,4,4,4},{6,9,9,6,9,9,6},
+  {6,9,9,7,1,1,6},{0,0,0,15,0,0,0},{0,0,0,0,0,0,4}
+};
+inline void readout(int right,int bottom,const char* s,bool tall){
+  int w=-1;
+  for(const char* p=s;*p;++p)w+=*p=='.'?3:7;
+  if(strchr(s,'e')||strchr(s,'E')||strlen(s)>12){
+    expression(right,bottom-7,s,15);
+  }else if(w>60){
+    int x=right+1-5*strlen(s);
+    for(;*s;++s,x+=5){
+      const auto* glyph=condensed[*s=='-'?10:*s=='.'?11:*s-'0'];
+      stamp(x,bottom-7,glyph,4,7);
+    }
+  }else{
+    int x=right-w;
+    for(;*s;++s){
+      if(*s=='.')display.fillRect(x,bottom-2,2,2,SSD1306_WHITE);
+      else if(*s=='-')display.fillRect(x,bottom-(tall?7:5),6,2,SSD1306_WHITE);
+      else{
+        const byte* glyph=digits[*s-'0'];
+        if(tall){
+          // Preserve the one-pixel crossbars, extend the stems.
+          const byte lines[]={0,1,1,2,2,3,4,4,5,5,6,6,7};
+          for(int i=0;i<13;i++)stamp(x,bottom-13+i,glyph+lines[i],6,1);
+        }else stamp(x,bottom-8,glyph,6,8);
+      }
+      x+=*s=='.'?3:7;
+    }
+  }
+}
+
+inline void value(int ox,int bottom,int maxScale,const char* s){
+  if(!strchr(s,'E') && !strchr(s,'e')){
+    int width=-3;
+    for(const char* p=s;*p;++p)width+=*p=='.'?7:15;
+    if(width<=60){
+      int x=ox+62-width;
+      for(const char* p=s;*p;++p){
+        if(*p>='0' && *p<='9'){
+          const uint16_t* glyph=large[*p-'0'];
+          if(maxScale==3)stamp(x,bottom-21,glyph,12,20);
+          else{
+            // Short display: trim the middle of the stems, keeping the curves.
+            stamp(x,bottom-16,glyph,12,5);
+            stamp(x,bottom-11,glyph+7,12,6);
+            stamp(x,bottom-5,glyph+15,12,5);
+          }
+        }else if(*p=='.')display.fillRect(x,bottom-5,4,4,SSD1306_WHITE);
+        else if(*p=='-')display.fillRect(x,bottom-(maxScale==3?12:9),12,3,SSD1306_WHITE);
+        x+=*p=='.'?7:15;
+      }
+      return;
+    }
+  }
+  readout(ox+62,bottom-2,s,true);
+}
+
+inline void badge(int x,int y,bool science){
+  static const uint16_t mode[2][5] PROGMEM={
+    {0x7247,0x4544,0x4744,0x4544,0x7577},
+    {0x626,0x555,0x675,0x555,0x556}
+  };
+  stamp(x,y,mode[science],science?11:15,5);
+}
+
+inline void recall(int x,int y){
+  static const byte clock[] PROGMEM={0x1c,0x22,0x49,0x4d,0x41,0x22,0x1c};
+  stamp(x,y,clock,7,7);
+}
+}
+
+
+// ----- Arcade -----
+namespace arcade {
+// Bitmaps in road order, from the horizon towards the driver.
+const byte distant[] PROGMEM={0x70,0xf8,0x88};
+const byte middle[] PROGMEM={
+  0x3e,0x00,0x63,0x00,0xff,0x80,0x9c,0x80,0xff,0x80,0x41,0x00
+};
+const byte close[] PROGMEM={
+  0x1f,0xc0,0x30,0x60,0x60,0x30,0xff,0xf8,0x8f,0x88,
+  0xff,0xf8,0x60,0x30,0x7f,0xf0,0x60,0x30
+};
+const byte coupe[] PROGMEM={
+  0x0f,0xf0,0x18,0x18,0x32,0x0c,0x64,0x06,0xff,0xff,0x7f,0xfe,
+  0xff,0xff,0x80,0x01,0xb6,0x6d,0x80,0x01,0xff,0xff,0x73,0xce,
+  0x7f,0xfe,0x60,0x06,0x60,0x06
+};
+
+inline int trafficY(float depth){return 37+int(depth*0.68f);}
+inline int trafficX(int carX,int y){
+  int scale=min(76,10+(y-37)*66/74);
+  return 32+(carX-27)*scale/76;
+}
+inline void traffic(int ox,int carX,float depth){
+  int y=trafficY(depth);
+  int x=ox+trafficX(carX,y);
+  int w=y<56?5:y<83?9:13;
+  int h=y<56?3:y<83?6:9;
+  display.fillRect(x-w/2-1,y-1,w+2,h+2,SSD1306_BLACK);
+  display.drawBitmap(x-w/2,y,y<56?distant:y<83?middle:close,w,h,SSD1306_WHITE);
+}
+
+inline void road(int ox,int offset){
+  // Two ridges and a striped setting sun.
+  display.fillCircle(ox+44,25,9,SSD1306_WHITE);
+  for(int y=24;y<34;y+=3)display.drawLine(ox+35,y,ox+53,y,SSD1306_BLACK);
+  const byte ridge[][2]={{0,28},{6,31},{16,21},{27,32},{33,26},{40,33},{52,28},{57,31},{63,25}};
+  for(int i=1;i<9;i++){
+    int x0=ridge[i-1][0],y0=ridge[i-1][1],x1=ridge[i][0],y1=ridge[i][1];
+    for(int x=x0;x<x1;x++){
+      int y=y0+(y1-y0)*(x-x0)/(x1-x0);
+      display.drawLine(ox+x,y,ox+x,36,SSD1306_BLACK);
+      display.drawPixel(ox+x,y,SSD1306_WHITE);
+    }
+  }
+  display.drawLine(ox+16,23,ox+11,31,SSD1306_WHITE);
+  display.drawLine(ox+33,28,ox+30,33,SSD1306_WHITE);
+  display.drawLine(ox,36,ox+63,36,SSD1306_WHITE);
+  for(int d:{-1,1}){
+    display.drawLine(ox+32+d*3,37,ox+32+d*32,127,SSD1306_WHITE);
+    // Markings grow and move faster as they approach the bottom edge.
+    for(int i=offset;i<120;i+=24){
+      int y=37+i*i/160;
+      int span=max(1,i/9);
+      int x=ox+32+d*(1+(y-37)/9);
+      display.drawLine(x,y,x+d*(span/9),min(127,y+span),SSD1306_WHITE);
+      if(i>48){
+        int post=ox+32+d*(7+(y-37)/3);
+        display.drawLine(post,y,post,y-span/2,SSD1306_WHITE);
+        display.drawPixel(post+d,y-span/2,SSD1306_WHITE);
+      }
+    }
+  }
+}
+
+inline void racerLogo(int ox){
+  static const byte letters[5][7] PROGMEM={
+    {30,17,17,30,20,18,17},{14,17,17,31,17,17,17},{15,16,16,16,16,16,15},
+    {31,16,16,30,16,16,31},{30,17,17,30,20,18,17}
+  };
+  display.fillRect(ox+1,43,62,47,SSD1306_BLACK);
+  for(int k=0;k<5;k++)for(int j=0;j<7;j++)for(int i=0;i<5;i++)
+    if(letters[k][j]&(16>>i))display.fillRect(ox+1+k*12+2*i+(6-j)/2,48+j*2,2,2,SSD1306_WHITE);
+  for(int i=0;i<20;i++)display.fillRect(ox+2+i*3,65+(i%2)*2,3,2,SSD1306_WHITE);
+  ui::center(ox,77,"Start");
+  ui::focus(ox+10,73,44,15);
+}
+
+const byte apple[] PROGMEM={0x0c,0x18,0x6c,0xfc,0xbc,0xfc,0x78};
+inline void number(int right,int y,int n,bool full=false){
+  n=constrain(n,0,99999);
+  if(!full && n>999){
+    calcui::expression(right,y+1,String(n).c_str(),7);
+    return;
+  }
+  do{
+    calcui::stamp(right-6,y,calcui::digits[n%10],6,8);
+    right-=8;
+    n/=10;
+  }while(n>0);
+}
+inline void score(int ox,arcade::Badge id,int value,int best){
+  static const byte badges[4][8] PROGMEM={
+    {0xff,0xb3,0xcd,0xcd,0xb3,0xff,0x80,0x80},
+    {0,0x66,0x66,0,0x1e,0x1e,0x06,0x06},
+    {0x0c,0x18,0x66,0xfe,0xbe,0xfe,0x7c,0x28},
+    {0x0e,0x1c,0x38,0x7e,0x1c,0x18,0x30,0x20}
+  };
+  static const byte crown[]={0x10,0x92,0xba,0xfe,0x7c,0x7c,0,0x7c};
+  display.drawBitmap(ox,3,badges[id],8,8,SSD1306_WHITE);
+  display.drawBitmap(ox+(best<10?46:best<100?38:33),3,crown,8,8,SSD1306_WHITE);
+  number(ox+(value<10?18:value<100?26:32),3,value);
+  number(ox+63,3,best);
+}
+
+// A compact overlay leaves the horizon and the bottom of the field visible.
+// Reuse each game's own mark on the final scorecard.
+inline void panel(int ox,int id,int score,bool paused,const char* result="GAME OVER"){
+  display.fillRoundRect(ox,34,64,69,6,SSD1306_BLACK);
+  display.drawRoundRect(ox+2,36,60,65,5,SSD1306_WHITE);
+  display.fillRect(ox+21,31,22,15,SSD1306_BLACK);
+  if(paused){
+    for(int x:{25,34})display.fillRoundRect(ox+x,33,5,12,1,SSD1306_WHITE);
+  }else orbit::icon(ox+26,33,id);
+  ui::center(ox,47,paused?"PAUSED":result);
+  char buf[12];
+  int len=snprintf(buf,sizeof(buf),"%d",score);
+  int scale=len<=4?2:1;
+  int x=ox+(64-(7*len-1)*scale)/2;
+  for(int i=0;i<len;i++)
+    calcui::stamp(x+i*7*scale,60,calcui::digits[buf[i]-'0'],6,8,scale);
+  ui::text(ox+(paused?19:21),86,paused?"Resume":"Retry");
+  static const byte replay[]={0x3c,0x42,0xc1,0xe1,0x01,0x42,0x3c};
+  if(paused){
+    for(int i=0;i<4;i++)display.drawLine(ox+10+i,86+i,ox+10+i,92-i,SSD1306_WHITE);
+  }else display.drawBitmap(ox+10,86,replay,8,7,SSD1306_WHITE);
+  ui::focus(ox+6,82,52,15);
+}
+
+inline void verdict(int x,int y,bool correct){
+  static const byte icons[][8] PROGMEM={
+    {0xc3,0xe7,0x7e,0x3c,0x3c,0x7e,0xe7,0xc3},
+    {0x01,0x03,0x06,0x8c,0xd8,0x70,0x20,0}
+  };
+  display.drawBitmap(x,y,icons[correct],8,8,SSD1306_WHITE);
+}
+
+inline void equation(int ox,int cy,const String& text){
+  int len=text.length();
+  int scale=len<=5?2:1, pitch=scale==2?13:7;
+  int width=(len-1)*pitch+8+(scale==2?2:0);
+  int x=ox+(64-width)/2;
+  for(int i=0;i<len;i++){
+    char k=text[i];
+    if(k>='0' && k<='9'){
+      calcui::stamp(x,cy-4*scale,calcui::digits[k-'0'],6,8,scale);
+      x+=pitch;
+    }else{
+      calcui::legend(x-(scale==2?2:3),cy-7,k=='x'?'*':k==':'?'/':k);
+      x+=scale==2?10:9;
+    }
+  }
+}
+}
 
 void savePreferences() {
   if (!haveStorage){ notifyUser("No storage");return; }
@@ -127,7 +605,7 @@ int8_t nSel = 0, nActSel = 0;
 char nKbdBuf[32] = "";
 int8_t nKbdX = 0, nKbdY = 0;
 float nActAnimY = 0;
-float kbdAnimX = 0, kbdAnimY = 0, nSelAnimY = 0; 
+float kbdAnimX = 0, kbdAnimY = 0, nSelAnimY = 0;
 
 const char N_KBD_LAYOUT[8][5] = {
   {'a','b','c','d','e'}, {'f','g','h','i','j'}, {'k','l','m','n','o'}, {'p','q','r','s','t'},
@@ -145,15 +623,15 @@ bool mathTimedOut=false;
 uint32_t mathAnswerAt=0;
 
 // --- НАСТРОЙКИ ADXL BALLS ---
-#define ADXL345_ADDR 0x53 
-#define SWAP_X_Y     false   
-#define INVERT_X     true   
-#define INVERT_Y     true  
+#define ADXL345_ADDR 0x53
+#define SWAP_X_Y     false
+#define INVERT_X     true
+#define INVERT_Y     true
 
-const float ACCEL_SCALE_X = 0.0030f; 
-const float ACCEL_SCALE_Y = 0.0045f; 
+const float ACCEL_SCALE_X = 0.0030f;
+const float ACCEL_SCALE_Y = 0.0045f;
 const float BASE_RESTITUTION = 0.70f;
-const float FRICTION = 0.985f;       
+const float FRICTION = 0.985f;
 
 AdxlState adxlSt = ADXL_MENU;
 int8_t adxlSel = 0;
@@ -173,7 +651,7 @@ int hiRacer=0, hiTetris=0, hiSnake=0, hiDoom=0, hiMath=0;
 void loadScoresAndNotes() {
   byte magic = 0;
   EEPROM.get(500, magic);
-  if (magic != 0x47) { 
+  if (magic != 0x47) {
     hiRacer=0; hiTetris=0; hiSnake=0; hiDoom=0; hiMath=0;
     EEPROM.put(0, hiRacer); EEPROM.put(4, hiTetris);
     EEPROM.put(12, hiSnake); EEPROM.put(16, hiDoom); EEPROM.put(20, hiMath);
@@ -223,7 +701,7 @@ uint8_t hidReportMap[] = {
   0x05,0x01,0x09,0x02,0xA1,0x01,0x85,0x01,0x09,0x01,0xA1,0x00,0x05,0x09,0x19,0x01,
   0x29,0x03,0x15,0x00,0x25,0x01,0x95,0x03,0x75,0x01,0x81,0x02,0x95,0x01,0x75,0x05,
   0x81,0x03,0x05,0x01,0x09,0x30,0x09,0x31,0x09,0x38,0x15,0x81,0x25,0x7F,0x75,0x08,
-  0x95,0x03,0x81,0x06,0xC0,0xC0 
+  0x95,0x03,0x81,0x06,0xC0,0xC0
 };
 
 class BLECallbacks : public BLEServerCallbacks {
@@ -233,17 +711,18 @@ class BLECallbacks : public BLEServerCallbacks {
 void bleInit() {
   BLEDevice::init("Trxn MOUSE");
   pServer = BLEDevice::createServer(); pServer->setCallbacks(new BLECallbacks());
-  hid = new BLEHIDDevice(pServer); input = hid->inputReport(1); 
-  hid->manufacturer()->setValue("Trxn OS"); hid->pnp(0x02, 0xe502, 0xa111, 0x0210); hid->hidInfo(0x00, 0x01); hid->setBatteryLevel(100);
+  hid = new BLEHIDDevice(pServer); input = hid->inputReport(1);
+  hid->manufacturer()->setValue("Trxn OS"); hid->pnp(0x02, 0xe502, 0xa111, 0x0210); hid->hidInfo(0x00, 0x01);
+  // No battery gauge is connected. Leave the HID battery value unset.
   BLESecurity *pSec = new BLESecurity(); pSec->setAuthenticationMode(ESP_LE_AUTH_BOND); pSec->setCapability(ESP_IO_CAP_NONE); pSec->setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
   hid->reportMap(hidReportMap, sizeof(hidReportMap)); hid->startServices();
   BLEAdvertising *pAdv = pServer->getAdvertising(); pAdv->setAppearance(HID_MOUSE); pAdv->addServiceUUID(hid->hidService()->getUUID()); BLEDevice::startAdvertising();
 }
 
 int16_t adxlX=0, adxlY=0, adxlZ=0;
-void adxlInit() { 
-  Wire.beginTransmission(0x53); Wire.write(0x2D); Wire.write(0x08); Wire.endTransmission(); 
-  Wire.beginTransmission(0x53); Wire.write(0x31); Wire.write(0x0B); Wire.endTransmission(); 
+void adxlInit() {
+  Wire.beginTransmission(0x53); Wire.write(0x2D); Wire.write(0x08); Wire.endTransmission();
+  Wire.beginTransmission(0x53); Wire.write(0x31); Wire.write(0x0B); Wire.endTransmission();
 }
 int16_t readAxis() {
   uint8_t lo = Wire.read();
@@ -275,11 +754,11 @@ void updateButtons() {
   selLongTriggeredNow = false;
   for (byte i = 0; i < 5; i++) {
     btnJustPressed[i] = false; btnJustReleased[i] = false;
-    bool raw = (digitalRead(PINS[i]) == LOW); 
+    bool raw = (digitalRead(PINS[i]) == LOW);
     if (raw != btnState[i]) {
-      if (millis() - bMs[i] > 30) { 
+      if (millis() - bMs[i] > 30) {
         btnState[i] = raw; bMs[i] = millis();
-        if (raw) { btnJustPressed[i] = true; btnPressTime[i] = millis(); if (i == 4) selLongFired = false; } 
+        if (raw) { btnJustPressed[i] = true; btnPressTime[i] = millis(); if (i == 4) selLongFired = false; }
         else { btnJustReleased[i] = true; }
       }
     }
@@ -318,11 +797,11 @@ void updateClock() {
 float cameraX = 0, targetCameraX = 0;
 float calcX = 3, calcY = 36, targetCalcX = 3, targetCalcY = 36, vkX = 5, vkY = 40, targetVkX = 5, targetVkY = 40;
 
-float ease(float curr, float target, float spd) { 
+float ease(float curr, float target, float spd) {
   if (!motion) return target;
-  float diff = target - curr; 
+  float diff = target - curr;
   if (abs(diff) < 0.55) return target;
-  return curr + diff * spd; 
+  return curr + diff * spd;
 }
 
 void updateAnimations() {
@@ -571,7 +1050,7 @@ void notesInit() { nSt = N_LIST; nSel = 0; nSelAnimY = 0; }
 // ─── MATH GAME ───────────────────────────────────────────────────────────────
 void mathGenerate() {
   mgStartTime = millis(); mgSel = 0; mgSelAnimY=0; mathTimedOut=false;
-  int type = 0; 
+  int type = 0;
   if (mgLevel > 3 && mgLevel <= 7) type = random(2);
   else if (mgLevel > 7) type = random(3);
 
@@ -583,18 +1062,18 @@ void mathGenerate() {
   } else if (type == 1) {
     if (random(2)) {
       int a = random(3, min(99,5 + mgLevel)); int b = random(3, min(99,5 + mgLevel));
-      mgOpStr = String(a) + "x" + String(b); mgAns = a * b; 
+      mgOpStr = String(a) + "x" + String(b); mgAns = a * b;
     } else {
       int b = random(3, min(99,10 + mgLevel/2)); int ans = random(3, min(99,10 + mgLevel/2));
-      int a = b * ans; mgOpStr = String(a) + ":" + String(b); mgAns = ans; 
+      int a = b * ans; mgOpStr = String(a) + ":" + String(b); mgAns = ans;
     }
   } else {
     int b = random(2, 10); int ans1 = random(2, 10); int a = b * ans1;
     int c = random(10, 50);
-    if (random(2)) { mgOpStr = String(a) + ":" + String(b) + "+" + String(c); mgAns = ans1 + c; } 
-    else { 
-      int rem = c % ans1; if (rem == 0) rem = 1; 
-      mgOpStr = String(a) + ":" + String(b) + "-" + String(rem); mgAns = ans1 - rem; 
+    if (random(2)) { mgOpStr = String(a) + ":" + String(b) + "+" + String(c); mgAns = ans1 + c; }
+    else {
+      int rem = c % ans1; if (rem == 0) rem = 1;
+      mgOpStr = String(a) + ":" + String(b) + "-" + String(rem); mgAns = ans1 - rem;
     }
   }
 
@@ -604,10 +1083,10 @@ void mathGenerate() {
     do {
       unique = true;
       int r = random(3);
-      if (r == 0) w = mgAns + random(1, 4) * 10; 
-      else if (r == 1) w = mgAns - random(1, 4) * 10; 
-      else w = mgAns + random(-4, 5); 
-      
+      if (r == 0) w = mgAns + random(1, 4) * 10;
+      else if (r == 1) w = mgAns - random(1, 4) * 10;
+      else w = mgAns + random(-4, 5);
+
       if (w < 0) w = abs(w) + 1;
       if (w == mgAns) unique = false;
       for(int j=0; j<i; j++) if(mgOpts[j] == w) unique = false;
@@ -620,7 +1099,7 @@ void mathInit() { mgSt = MG_PLAY; mgLevel = 1; mathGenerate(); }
 
 // ─── DOOM ────────────────────────────────────────────────────────────────────
 #define MAP_SIZE 32
-#define MAX_ENTITIES 50 
+#define MAX_ENTITIES 50
 #define JOGGING_SPEED 0.005
 #define GUN_TARGET_POS 18
 #define GUN_SHOT_POS 22
@@ -698,7 +1177,125 @@ const static uint8_t bmp_fireball_mask[] PROGMEM = { 0x1f,0x40,0x0f,0xf0,0x3f,0x
 const static uint8_t bmp_items_bits[] PROGMEM = { 0x1f,0xf8,0x3f,0xfc,0x7f,0xfe,0x7f,0xfe,0x77,0xee,0x3f,0xfc,0x5f,0xfa,0x2f,0xf6,0x53,0xcc,0x3e,0x7e,0x5e,0x7c,0x38,0x1e,0x58,0x1c,0x3e,0x7e,0x5e,0x7e,0x2e,0xfc, 0x00,0x00,0x1f,0xf8,0x3f,0xfc,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x60,0x06,0x60,0x06,0x60,0x06,0x60,0x06,0x7f,0xfe,0x7f,0xfe,0x3f,0xfc,0x1f,0xf8 };
 const static uint8_t bmp_items_mask[] PROGMEM = { 0x1f,0xf8,0x3f,0xfc,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x3f,0xfc, 0x00,0x00,0x1f,0xf8,0x3f,0xfc,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x3f,0xfc,0x1f,0xf8 };
 
-#include "Arena.h"
+
+// ----- Arena -----
+// Both arenas share the original sprites, waves and player state.
+namespace arena {
+bool foundry=true, choosing=false;
+const uint32_t structures[32] PROGMEM={
+  0,0,0,0,0,0x00018000,0x00018000,0x00018000,
+  0,0x00600600,0x00600600,0,0,
+  0x00181800,0x00181800,0,0,0x00181800,0x00181800,
+  0,0,0x00600600,0x00600600,0,0x00018000,0x00018000,0x00018000,0,0,0,0,0
+};
+inline double spriteScale(double depth){
+  return min(2.0,depth*0.65);
+}
+inline bool solid(int x,int y){
+  return foundry && unsigned(y)<32 && unsigned(x)<32 && (structures[y]&(1u<<x));
+}
+
+// A repeating 256-column skyline. The moon moves more slowly than the roofs.
+inline void sky(int heading,int horizon){
+  int moon=((98+heading/2+16)&127)-16;
+  display.fillCircle(moon,horizon-17,8,SSD1306_WHITE);
+  display.fillCircle(moon-4,horizon-20,7,SSD1306_BLACK);
+  for(int x=0;x<128;++x){
+    int u=(x-heading)&255,tower=u/11;
+    int top=horizon-3-((tower*29 ^ (tower>>1))%9);
+    int column=u%11;
+    if(column==2 && (tower&1))top-=5;
+    if(column==3 && (tower&1))top-=4;
+    if((u*37%31)==0)display.drawPixel(x,(u*17%12)+1,SSD1306_WHITE);
+    for(int y=top;y<horizon;y++){
+      bool edge=y==top || (column==0 && (tower&2));
+      bool window=y>top+1 && column%3==2 && y%4==0;
+      display.drawPixel(x,y,edge||window?SSD1306_WHITE:SSD1306_BLACK);
+    }
+  }
+}
+
+inline void title(){
+  display.clearDisplay();
+  display.invertDisplay(false);
+  sky(26,30);
+  display.fillRoundRect(27,1,74,29,5,SSD1306_BLACK);
+  const byte type[4][9]={
+    {124,126,103,99,99,99,103,126,124},
+    {62,127,99,99,99,99,99,127,62},
+    {62,127,99,99,99,99,99,127,62},
+    {99,119,127,107,99,99,99,99,99}
+  };
+  for(int i=0;i<4;i++)calcui::stamp(33+16*i,6,type[i],7,9,2);
+  display.drawLine(31,27,96,27,SSD1306_WHITE);
+  ui::tab(32,35,foundry?"FOUNDRY":"CLASSIC");
+  ui::center(32,51,"Start");
+  ui::focus(39,47,50,15);
+  for(int i=0;i<5;i++){
+    display.drawLine(i*7,63,22+i*2,34,SSD1306_WHITE);
+    display.drawLine(127-i*7,63,105-i*2,34,SSD1306_WHITE);
+  }
+}
+
+// Perspective-correct floor. One division per row, then only integer
+// additions across each scan line. World coordinates use 12 fraction bits.
+inline void floorTiles(float px,float py,float dx,float dy,float cx,float cy,float bob){
+  for(int y=32;y<56;y++){
+    float s=(28.f+bob)*4096.f/(y-28);
+    int u=int(px*4096+(dx-cx)*s),v=int(py*4096+(dy-cy)*s);
+    int du=int(cx*s/64),dv=int(cy*s/64);
+    int edgeX=max(85,abs(du)),edgeY=max(85,abs(dv));
+    for(int x=0;x<128;x++,u+=du,v+=dv){
+      // Offset the joints from the spawn point and sample both axes
+      // at a width of approximately one pixel on each scan line.
+      int a=(u+2048)&4095,b=(v+2048)&4095;
+      bool joint=(a<edgeX && (b&1024)) || (b<edgeY && (a&1024));
+      bool bolt=(a<270 && b<270);
+      if(joint || bolt)
+        display_buf[x+128*(y>>3)]|=1u<<(y&7);
+    }
+  }
+}
+
+const uint16_t panels[3][16] PROGMEM={
+  {0xffff,0x8001,0xbffd,0xa005,0xa005,0xaff5,0xa005,0xaff5,
+   0xa005,0xaff5,0xa005,0xaff5,0xa005,0xbffd,0x8001,0xffff},
+  {0xffff,0x8001,0xbffd,0x9999,0x9999,0x9999,0x9999,0x9999,
+   0x9999,0x9999,0x9999,0xbffd,0x8001,0xb6db,0xadb5,0xffff},
+  {0xffff,0x0000,0x7f7f,0x7f7f,0x7f7f,0x0000,0xf7f7,0xf7f7,
+   0xf7f7,0x0000,0x7f7f,0x7f7f,0x7f7f,0x0000,0xffff,0x0000}
+};
+inline void wall(int x,float distance,float impact,int side,int material,float bob){
+  int u=int((impact-floorf(impact))*16);
+  int height=int(56.f/distance);
+  int start=28-height/2+int(bob/distance);
+  int end=start+height;
+  int advance=4096/max(1,height);
+  int t=max(0,-start)*advance;
+  for(int y=max(0,start);y<min(56,end);y++,t+=advance){
+    bool rim=y==start || y==end-1;
+    bool ink=height<9 ? (x%5==1 && y%2==0) :
+       (panels[material][t>>8] & (0x8000>>u))!=0;
+    if(side && ((x+y)&1))ink=false;
+    byte &cell=display_buf[x+128*(y>>3)];
+    if(ink||rim)cell|=1u<<(y&7);
+    else cell&=~(1u<<(y&7));
+  }
+}
+
+inline void hud(int health,int ammo,int wave){
+  display.fillRect(0,55,128,9,SSD1306_BLACK);
+  static const byte heart[]={0x6c,0xfe,0xfe,0xfe,0x7c,0x38,0x10};
+  display.drawBitmap(1,57,heart,7,7,SSD1306_WHITE);
+  ui::text(11,57,String(health));
+  for(int i=0;i<10;i++)
+    display.fillRect(31+i*2,health>i*10?58:62,1,health>i*10?5:1,SSD1306_WHITE);
+  for(int i=0;i<3;i++)display.fillRect(57+i*3,58,2,6,SSD1306_WHITE);
+  ui::text(68,57,String(min(ammo,9999)));
+  ui::text(128-6*(1+int(String(min(wave,9999)).length())),57,"W"+String(min(wave,9999)));
+}
+}
+
 
 uint8_t getBlockAt(int x,int y){
   if(x<0 || x>=MAP_SIZE || y<0 || y>=MAP_SIZE)return E_WALL;
@@ -789,7 +1386,7 @@ bool arenaSpawnPoint(int &rx,int &ry,bool distant){
 }
 
 void spawnWave(int wave) {
-  num_entities = 0; player.x = MAP_SIZE / 2.0; player.y = MAP_SIZE / 2.0; 
+  num_entities = 0; player.x = MAP_SIZE / 2.0; player.y = MAP_SIZE / 2.0;
   wave_start_time = millis(); enemies_spawned = false;
   int items_to_spawn = min(3 + wave / 2, (MAX_ENTITIES - 30) / 2);
   for(int i = 0; i < items_to_spawn; i++) {
@@ -806,7 +1403,7 @@ uint16_t detectCollision(double px, double py, double rel_x, double rel_y, bool 
   if (getBlockAt(round_x, round_y) == E_WALL) return 1;
   if (walls_only) return 0;
   for (int i = 0; i < num_entities; i++) {
-    if (entity[i].x == px && entity[i].y == py) continue; 
+    if (entity[i].x == px && entity[i].y == py) continue;
     if (entity[i].type != E_ENEMY || entity[i].state == S_DEAD) continue;
     double dist = get_dist(px, py, entity[i].x - rel_x, entity[i].y - rel_y);
     if (dist < 4.0 && dist < entity[i].distance) return entity[i].uid;
@@ -874,12 +1471,12 @@ void updateEntities() {
     if (entity[i].type == E_ENEMY && entity[i].state != S_DEAD) enemies_alive++;
     switch (entity[i].type) {
       case E_ENEMY:
-        if (entity[i].health <= 0) { if (entity[i].state != S_DEAD) { entity[i].state = S_DEAD; entity[i].timer = 6; } } 
-        else if (entity[i].state == S_HIT || entity[i].state == S_FIRING) { if (entity[i].timer == 0) { entity[i].state = S_ALERT; entity[i].timer = 40; } } 
+        if (entity[i].health <= 0) { if (entity[i].state != S_DEAD) { entity[i].state = S_DEAD; entity[i].timer = 6; } }
+        else if (entity[i].state == S_HIT || entity[i].state == S_FIRING) { if (entity[i].timer == 0) { entity[i].state = S_ALERT; entity[i].timer = 40; } }
         else {
           if (entity[i].distance > 120.0 && entity[i].distance < 400.0) {
             if (entity[i].state != S_ALERT) { entity[i].state = S_ALERT; entity[i].timer = 20; }
-            else if (entity[i].timer == 0) { spawnFireball(entity[i].x, entity[i].y); entity[i].state = S_FIRING; entity[i].timer = 6; } 
+            else if (entity[i].timer == 0) { spawnFireball(entity[i].x, entity[i].y); entity[i].state = S_FIRING; entity[i].timer = 6; }
             else { double dx = (player.x > entity[i].x ? 1 : -1) * 0.03 * doom_delta; double dy = (player.y > entity[i].y ? 1 : -1) * 0.03 * doom_delta; updatePosition(entity[i].x, entity[i].y, dx, dy, true); }
           } else if (entity[i].distance <= 120.0 && arenaVisible(entity[i].x,entity[i].y)) {
             if (entity[i].state != S_MELEE) { entity[i].state = S_MELEE; entity[i].timer = 10; }
@@ -887,7 +1484,7 @@ void updateEntities() {
           } else entity[i].state = S_STAND;
         } break;
       case E_FIREBALL:
-        if (entity[i].distance < 15.0) { player.health = max(0, player.health - min(25, 5 + current_wave * 3)); flash_screen = 1; removeEntity(i); i--; } 
+        if (entity[i].distance < 15.0) { player.health = max(0, player.health - min(25, 5 + current_wave * 3)); flash_screen = 1; removeEntity(i); i--; }
         else { double rad = entity[i].health * PI / 180.0; if (updatePosition(entity[i].x, entity[i].y, cos(rad) * 0.2, sin(rad) * 0.2, true)) { removeEntity(i); i--; } } break;
       case E_MEDIKIT:
         if (entity[i].distance < 15.0) { player.health = min(100, player.health + 50); flash_screen = 1; removeEntity(i); i--; } break;
@@ -1386,7 +1983,7 @@ void drawADXL(int ox) {
     display.setCursor(ox+2, 2); display.print(F("X:")); display.print(adxlX);
     display.setCursor(ox+2, 12); display.print(F("Y:")); display.print(adxlY);
     display.setCursor(ox+2, 22); display.print(F("Z:")); display.print(adxlZ);
-    int cx = ox + 32, cy = 74; 
+    int cx = ox + 32, cy = 74;
     static float smoothPitch = 0, smoothRoll = 0;
     float targetPitch = 0.38f+atan2(adxlY, sqrt((float)adxlX*adxlX + (float)adxlZ*adxlZ)) * 1.8;
     float targetRoll = -0.5f+atan2(-adxlX, sqrt((float)adxlY*adxlY + (float)adxlZ*adxlZ)) * 1.8;
@@ -1485,11 +2082,11 @@ void drawNotes(int ox) {
         int px = ox + 2 + c * 12; int py = 36 + r * 11;
         int iconColor = WHITE;
         display.setTextColor(iconColor);
-        
+
         char key = N_KBD_LAYOUT[r][c];
-        if(key == 'V') { display.drawLine(px+3, py+5, px+5, py+7, iconColor); display.drawLine(px+5, py+7, px+9, py+3, iconColor); } 
-        else if(key == 'X') { display.drawLine(px+4, py+3, px+8, py+7, iconColor); display.drawLine(px+8, py+3, px+4, py+7, iconColor); } 
-        else if(key == '<') { display.drawLine(px+3, py+5, px+6, py+2, iconColor); display.drawLine(px+3, py+5, px+6, py+8, iconColor); display.drawLine(px+6, py+2, px+10, py+2, iconColor); display.drawLine(px+6, py+8, px+10, py+8, iconColor); display.drawLine(px+10, py+2, px+10, py+8, iconColor); } 
+        if(key == 'V') { display.drawLine(px+3, py+5, px+5, py+7, iconColor); display.drawLine(px+5, py+7, px+9, py+3, iconColor); }
+        else if(key == 'X') { display.drawLine(px+4, py+3, px+8, py+7, iconColor); display.drawLine(px+8, py+3, px+4, py+7, iconColor); }
+        else if(key == '<') { display.drawLine(px+3, py+5, px+6, py+2, iconColor); display.drawLine(px+3, py+5, px+6, py+8, iconColor); display.drawLine(px+6, py+2, px+10, py+2, iconColor); display.drawLine(px+6, py+8, px+10, py+8, iconColor); display.drawLine(px+10, py+2, px+10, py+8, iconColor); }
         else if(key == '_') { display.setCursor(px + 4, py + 2); display.print(F("-")); }
         else { display.setCursor(px + 4, py + 2); display.print(key); }
       }
@@ -1561,17 +2158,17 @@ void runDoomFrame() {
   doom_delta = min(uint32_t(80),uint32_t(millis() - doomLastFrameTime)) / 33.3;
   doomLastFrameTime = millis();
 
-  memset(display_buf, 0, 1024); 
+  memset(display_buf, 0, 1024);
 
   double jogging = 0;
   double view_height = 0;
 
   if (player.health > 0) {
-    if (btnState[3]) { player.velocity += (0.2 - player.velocity) * 0.4; jogging = abs(player.velocity) * 5.0; } 
-    else if (btnState[2]) { player.velocity += (-0.2 - player.velocity) * 0.4; jogging = abs(player.velocity) * 5.0; } 
+    if (btnState[3]) { player.velocity += (0.2 - player.velocity) * 0.4; jogging = abs(player.velocity) * 5.0; }
+    else if (btnState[2]) { player.velocity += (-0.2 - player.velocity) * 0.4; jogging = abs(player.velocity) * 5.0; }
     else { player.velocity *= 0.5; jogging = abs(player.velocity) * 5.0; }
 
-    if (btnState[1]) { 
+    if (btnState[1]) {
       double rot = 0.12 * doom_delta;
       double old_dir_x = player.dir_x;
       player.dir_x = player.dir_x * cos(-rot) - player.dir_y * sin(-rot);
@@ -1579,7 +2176,7 @@ void runDoomFrame() {
       double old_plane_x = player.plane_x;
       player.plane_x = player.plane_x * cos(-rot) - player.plane_y * sin(-rot);
       player.plane_y = old_plane_x * sin(-rot) + player.plane_y * cos(-rot);
-    } else if (btnState[0]) { 
+    } else if (btnState[0]) {
       double rot = 0.12 * doom_delta;
       double old_dir_x = player.dir_x;
       player.dir_x = player.dir_x * cos(rot) - player.dir_y * sin(rot);
@@ -1593,7 +2190,7 @@ void runDoomFrame() {
 
     if (gun_pos > GUN_TARGET_POS) gun_pos -= 1;
     else if (gun_pos < GUN_TARGET_POS) gun_pos += 2;
-    else if (!gun_fired && btnState[4] && player.ammo > 0) { 
+    else if (!gun_fired && btnState[4] && player.ammo > 0) {
       gun_pos = GUN_SHOT_POS;
       gun_fired = true;
       player.ammo--;
@@ -1682,7 +2279,7 @@ void runDoomFrame() {
           doomPixel(sprite_screen_x + 1, marker_y + 1, 1); doomPixel(sprite_screen_x, marker_y + 2, 1);
         }
       }
-    } 
+    }
     else if (entity[i].type == E_FIREBALL) doomSprite(sprite_screen_x - (int)(8.0 / ty), sprite_screen_y - (int)(8.0 / ty), bmp_fireball_bits, bmp_fireball_mask, 16, 16, 0, ty);
     else if (entity[i].type == E_MEDIKIT) doomSprite(sprite_screen_x - (int)(8.0 / ty), sprite_screen_y + (int)(5.0 / ty), bmp_items_bits, bmp_items_mask, 16, 16, 0, ty);
     else if (entity[i].type == E_AMMO) doomSprite(sprite_screen_x - (int)(8.0 / ty), sprite_screen_y + (int)(5.0 / ty), bmp_items_bits, bmp_items_mask, 16, 16, 1, ty);
@@ -1755,9 +2352,9 @@ void loopMenu() {
     else if(activeApp==M_TETRIS) tetrisInit();
     else if(activeApp==M_SNAKE) snakeInit();
     else if(activeApp==M_BLE) {
-      if(!isBleStarted) { 
-        bleInit(); 
-        isBleStarted = true; 
+      if(!isBleStarted) {
+        bleInit();
+        isBleStarted = true;
       }
     }
     else if(activeApp==M_ADXL) { readADXL(); adxlSt=ADXL_MENU; }
@@ -2005,7 +2602,7 @@ void loopSnake() {
   }
 
   int speed = max(72, 230 - snkScore * 5);
-  
+
   if(millis() - snkTk > speed) {
     snkTk = millis();
     snakeTurned = false;
@@ -2014,7 +2611,7 @@ void loopSnake() {
     bool eating = nx == snkFX && ny == snkFY;
     bool growing = eating && snkLen < 100;
     for(int i=0; i<snkLen - (growing ? 0 : 1); i++) if(snk[i].x == nx && snk[i].y == ny) { snkDead = true; saveScore(12, hiSnake, snkScore); return; }
-    
+
     if (growing) snkLen++;
     for(int i = snkLen-1; i > 0; i--) snk[i] = snk[i-1];
     snk[0].x = nx; snk[0].y = ny;
@@ -2048,13 +2645,13 @@ void loopBLE() {
     if(abs(filteredY)>DEADZONE)moveY=filteredY/mouseDivisors[mouseSpeed];
   }
   moveX = constrain(moveX, -127, 127); moveY = constrain(moveY, -127, 127);
-  
+
   if (!calibrate && btnState[0]) wheel = 1;
   if (!calibrate && btnState[1]) wheel = -1;
 
-  uint8_t currentButtons = 0; 
-  if (btnState[4] && !selLongFired) currentButtons |= 1; 
-  if (btnState[3]) currentButtons |= 2; 
+  uint8_t currentButtons = 0;
+  if (btnState[4] && !selLongFired) currentButtons |= 1;
+  if (btnState[3]) currentButtons |= 2;
 
   if (currentButtons != lastMouseButtons || moveX != 0 || moveY != 0 || wheel != 0) {
     uint8_t msg[] = {currentButtons, (uint8_t)moveX, (uint8_t)moveY, (uint8_t)wheel};
@@ -2072,7 +2669,7 @@ void loopADXL() {
     if(millis()-lastBleTick>=300){readADXL();lastBleTick=millis();}
     if (bp(0)) { if (adxlSel > 0) adxlSel--; }
     if (bp(1)) { if (adxlSel < 2) adxlSel++; }
-    
+
     if (bp(4)) {
       readADXL();
       if (adxlSel==2) adxlSt=ADXL_LEVEL;
@@ -2083,11 +2680,11 @@ void loopADXL() {
         for(int i=0; i<NUM_BALLS; i++) { balls[i].vx = 0; balls[i].vy = 0; }
       }
     }
-  } 
+  }
   else if (adxlSt == ADXL_CUBE || adxlSt==ADXL_LEVEL) {
     if (bp(4)) adxlSt = ADXL_MENU;
     if (millis() - lastBleTick < 40) return;
-    lastBleTick = millis(); readADXL(); 
+    lastBleTick = millis(); readADXL();
   }
   else if (adxlSt == ADXL_BALLS && bp(4)) adxlSt = ADXL_MENU;
 }
@@ -2098,14 +2695,14 @@ void updateBalls() {
     prev_raw_x = adxlX; prev_raw_y = adxlY;
 
     float activity = sqrt(jerk_x * jerk_x + jerk_y * jerk_y);
-    if (activity > 220.0f) { shakeEnergy += 1.8f; if (shakeEnergy > 100.0f) shakeEnergy = 100.0f; } 
+    if (activity > 220.0f) { shakeEnergy += 1.8f; if (shakeEnergy > 100.0f) shakeEnergy = 100.0f; }
     else { shakeEnergy *= 0.96f; }
 
-    float shakeForceMultiplier = 1.0f + (shakeEnergy / 50.0f); 
+    float shakeForceMultiplier = 1.0f + (shakeEnergy / 50.0f);
     float currentRestitution = BASE_RESTITUTION + (shakeEnergy / 100.0f) * 0.22f;
     if (currentRestitution > 0.92f) currentRestitution = 0.92f;
 
-    float ax = adxlX; float ay = adxlY; 
+    float ax = adxlX; float ay = adxlY;
     if (SWAP_X_Y) { float temp = ax; ax = ay; ay = temp; }
     if (INVERT_X) ax = -ax; if (INVERT_Y) ay = -ay;
 
@@ -2119,16 +2716,16 @@ void updateBalls() {
     for (int i = 0; i < NUM_BALLS; i++) {
       balls[i].vx += gx; balls[i].vy += gy;
       balls[i].vx *= FRICTION; balls[i].vy *= FRICTION;
-      
+
       if (abs(balls[i].vx) < 0.15f && abs(gx) < 0.1f) balls[i].vx = 0;
       if (abs(balls[i].vy) < 0.15f && abs(gy) < 0.1f) balls[i].vy = 0;
 
       balls[i].x += balls[i].vx; balls[i].y += balls[i].vy;
-      
-      if (balls[i].x < balls[i].radius) { balls[i].x = balls[i].radius; balls[i].vx = -balls[i].vx * currentRestitution; } 
+
+      if (balls[i].x < balls[i].radius) { balls[i].x = balls[i].radius; balls[i].vx = -balls[i].vx * currentRestitution; }
       else if (balls[i].x > 64 - balls[i].radius) { balls[i].x = 64 - balls[i].radius; balls[i].vx = -balls[i].vx * currentRestitution; }
-      
-      if (balls[i].y < balls[i].radius) { balls[i].y = balls[i].radius; balls[i].vy = -balls[i].vy * currentRestitution; } 
+
+      if (balls[i].y < balls[i].radius) { balls[i].y = balls[i].radius; balls[i].vy = -balls[i].vy * currentRestitution; }
       else if (balls[i].y > 128 - balls[i].radius) { balls[i].y = 128 - balls[i].radius; balls[i].vy = -balls[i].vy * currentRestitution; }
     }
 
@@ -2136,23 +2733,23 @@ void updateBalls() {
       for (int j = i + 1; j < NUM_BALLS; j++) {
         float dx = balls[j].x - balls[i].x; float dy = balls[j].y - balls[i].y;
         float distance = sqrt(dx * dx + dy * dy); float minDist = balls[i].radius + balls[j].radius;
-        
+
         if (distance < minDist) {
           if (distance == 0.0f) { dx = 1.0f; dy = 0.0f; distance = 1.0f; }
           float overlap = minDist - distance; float nx = dx / distance; float ny = dy / distance;
-          
+
           balls[i].x -= nx * (overlap * 0.5f); balls[i].y -= ny * (overlap * 0.5f);
           balls[j].x += nx * (overlap * 0.5f); balls[j].y += ny * (overlap * 0.5f);
-          
+
           float rvx = balls[j].vx - balls[i].vx; float rvy = balls[j].vy - balls[i].vy;
           float velAlongNormal = rvx * nx + rvy * ny;
-          
+
           if (velAlongNormal < 0) {
             float m1 = balls[i].mass; float m2 = balls[j].mass;
             float impulse = -(1.0f + currentRestitution) * velAlongNormal / (1.0f / m1 + 1.0f / m2);
             balls[i].vx -= (impulse / m1) * nx; balls[i].vy -= (impulse / m1) * ny;
             balls[j].vx += (impulse / m2) * nx; balls[j].vy += (impulse / m2) * ny;
-            
+
             float tx = -ny; float ty = nx;
             float velAlongTangent = rvx * tx + rvy * ty;
             balls[i].vx += velAlongTangent * tx * 0.15f; balls[i].vy += velAlongTangent * ty * 0.15f;
@@ -2189,7 +2786,7 @@ void loopDoom() {
 
 void loopNotes() {
   int activeCount = 0; for (int i = 0; i < MAX_NOTES; i++) if (notes[i].inUse) activeCount++;
-  
+
   if (nSt == N_LIST) {
     if (bp(0)) { if (nSel > 0) nSel--; }
     if (bp(1) && nSel < min(activeCount,MAX_NOTES-1)) ++nSel;
@@ -2208,13 +2805,13 @@ void loopNotes() {
   else if (nSt == N_ACTION) {
     if (bp(0)) { if (nActSel > 0) nActSel--; } if (bp(1)) { if (nActSel < 4) nActSel++; }
     if (bp(2)) { nSt = N_LIST; return; }
-    
+
     if (bp(4)) {
       draft = notes[nSel];
       if (nActSel == 0) { strcpy(nKbdBuf, draft.text); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TEXT; }
       else if (nActSel == 1) { strcpy(nKbdBuf, draft.title); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TITLE; }
       else if (nActSel == 2) { nSt = N_LOOK; }
-      else if (nActSel == 3) { nActSel = 0; nSt = N_DEL; } 
+      else if (nActSel == 3) { nActSel = 0; nSt = N_DEL; }
       else if (nActSel == 4) { notes[nSel].isTicked = !notes[nSel].isTicked; nSt = N_LIST; saveNotes(); }
     }
   }
@@ -2224,7 +2821,7 @@ void loopNotes() {
   else if (nSt == N_DEL) {
     if (bp(2)) nActSel = 0; if (bp(3)) nActSel = 1;
     if (bp(4)) {
-      if (nActSel == 1) { 
+      if (nActSel == 1) {
         notes[nSel].inUse = false;
         for (int i = nSel; i < MAX_NOTES - 1; i++) notes[i] = notes[i + 1];
         notes[MAX_NOTES - 1] = Note{};
@@ -2236,11 +2833,11 @@ void loopNotes() {
   else if (nSt == N_EDIT_TITLE || nSt == N_EDIT_TEXT) {
     if (bp(0)) nKbdY = (nKbdY + 7) % 8; if (bp(1)) nKbdY = (nKbdY + 1) % 8;
     if (bp(2)) nKbdX = (nKbdX + 4) % 5; if (bp(3)) nKbdX = (nKbdX + 1) % 5;
-    
+
     if (bp(4)) {
       char c = N_KBD_LAYOUT[nKbdY][nKbdX];
       int len = strlen(nKbdBuf);
-      if (c == 'V') { 
+      if (c == 'V') {
         if (nSt == N_EDIT_TITLE) {
           strcpy(draft.title, len > 0 ? nKbdBuf : "note");
           if (draft.inUse) {
@@ -2256,10 +2853,10 @@ void loopNotes() {
           strcpy(draft.text, nKbdBuf);
           draft.inUse = true;
           notes[nSel] = draft;
-          nSt = N_LIST; saveNotes(); 
+          nSt = N_LIST; saveNotes();
         }
-      } else if (c == 'X') { nSt = N_LIST; } 
-      else if (c == '<') { if (len > 0) nKbdBuf[len - 1] = '\0'; } 
+      } else if (c == 'X') { nSt = N_LIST; }
+      else if (c == '<') { if (len > 0) nKbdBuf[len - 1] = '\0'; }
       else if (len < (nSt == N_EDIT_TEXT ? 31 : 11)) { nKbdBuf[len] = (c == '_') ? ' ' : c; nKbdBuf[len + 1] = '\0'; }
     }
   }
@@ -2289,19 +2886,19 @@ void setup() {
   server.on("/", HTTP_GET, handleRoot);
   server.on("/set", HTTP_POST, handleSetTime);
   sntp_set_time_sync_notification_cb([](struct timeval*) { wifiTimeSynced = true; });
-  Wire.begin(8, 9); 
+  Wire.begin(8, 9);
   Wire.setClock(400000);
-  
+
   for (byte i=0; i<5; i++) pinMode(PINS[i], INPUT_PULLUP);
   if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C, true, false)) {
     Serial.println("OLED init failed");
     while (true) delay(1000);
   }
-  
-  display_buf = display.getBuffer(); 
-  display.setRotation(3); 
+
+  display_buf = display.getBuffer();
+  display.setRotation(3);
   display.setTextWrap(false);
-  
+
   haveStorage=EEPROM.begin(512);
   if (haveStorage) { loadScoresAndNotes(); loadPreferences(); }
   else Serial.println("EEPROM unavailable, changes will not persist");
@@ -2317,7 +2914,7 @@ void loop() {
     lastActivity=millis();
     counting=false;remainingMs=0;notifyUser("Time up!");
   }
-  if(isWifiApStarted) server.handleClient(); 
+  if(isWifiApStarted) server.handleClient();
   updateButtons();
   for (byte i=0; i<5; ++i) if (btnState[i]) lastActivity=millis();
   static bool dimmed=false;
@@ -2328,8 +2925,8 @@ void loop() {
   }
   delay(1); // Yield to FreeRTOS between input polls.
 
-  if (selLongTriggeredNow) { 
-    display.invertDisplay(false); 
+  if (selLongTriggeredNow) {
+    display.invertDisplay(false);
     if (targetCameraX == 0) {
       info=false; settingsOpen = !settingsOpen;
       settingRow = 0;
@@ -2339,7 +2936,7 @@ void loop() {
            uint8_t releaseMsg[] = {0, 0, 0, 0}; input->setValue(releaseMsg, sizeof(releaseMsg)); input->notify(); lastMouseButtons = 0;
        }
        if (activeApp == M_DOOM) {
-           display.setRotation(3); 
+           display.setRotation(3);
            doomRunning = false;
        }
        targetCameraX = 0;
@@ -2365,8 +2962,8 @@ void loop() {
       case M_TIME: loopTime(); break; case M_CALC: loopCalc(); break; case M_RACER: loopRacer(); break;
       case M_WIFI: loopWifi(); break; case M_TETRIS: loopTetris(); break;
       case M_SNAKE: loopSnake(); break; case M_BLE: loopBLE(); break;
-      case M_ADXL: loopADXL(); break; 
-      case M_DOOM: loopDoom(); break; 
+      case M_ADXL: loopADXL(); break;
+      case M_DOOM: loopDoom(); break;
       case M_NOTES: loopNotes(); break; case M_MATH: loopMath(); break;
     }
   }
@@ -2379,22 +2976,22 @@ void loop() {
       if (activeApp == M_RACER && !rGameOver && !paused && !startingRace) updateRacer();
       if (activeApp == M_ADXL && adxlSt == ADXL_BALLS) updateBalls();
     }
-    
+
     bool isDoomFull = (activeApp == M_DOOM && cameraX == 64);
-    
+
     if (!isDoomFull) display.clearDisplay();
 
     if (cameraX < 64.0) drawMenu(-(int)cameraX);
 
     if (cameraX > 1.0) {
-      int aOx = 64 - (int)cameraX; 
+      int aOx = 64 - (int)cameraX;
       switch (activeApp) {
         case M_TIME: drawTime(aOx+int(clockSlide)); break; case M_CALC: drawCalc(aOx); break; case M_RACER: drawRacer(aOx); break;
         case M_WIFI: drawWifi(aOx); break; case M_TETRIS: drawTetris(aOx); break;
         case M_SNAKE: drawSnake(aOx); break; case M_BLE: drawBLE(aOx); break;
-        case M_ADXL: drawADXL(aOx); break; 
+        case M_ADXL: drawADXL(aOx); break;
         case M_NOTES: drawNotes(aOx); break; case M_MATH: drawMath(aOx); break;
-        case M_DOOM: 
+        case M_DOOM:
           if (aOx == 0) {
             if (!doomRunning) {
               display.setRotation(0);
@@ -2403,7 +3000,7 @@ void loop() {
             }
             runDoomFrame();
           } else {
-            display.setRotation(3); 
+            display.setRotation(3);
             ui::center(aOx,60,"DOOM");
           }
           break;
