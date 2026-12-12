@@ -9,10 +9,11 @@ const path=require('node:path');
     const errors=[];
     page.on('pageerror',e=>errors.push(e.message));
     // Advance virtual time explicitly, independent of host rendering speed.
+    await page.context().setOffline(true);
     await page.evaluate(()=>{window.requestAnimationFrame=()=>0});
-    await page.setContent(fs.readFileSync(path.join(__dirname,'pocket.html'),'utf8'));
+    await page.setContent(fs.readFileSync(path.join(__dirname,"pocket.html"),"utf8"));
     await page.waitForFunction(()=>ready,null,{polling:50,timeout:5000});
-    const shots=await page.evaluate(()=>{
+    const shots=await page.evaluate(light=>{
       const shots={};
       function run(n){while(n--)draw(last+32)}
       function key(k,n=3){press(k,true);run(n);press(k,false);run(15)}
@@ -26,7 +27,7 @@ const path=require('node:path');
       function checkKeys(rows){
         const top=rows===6?30:46;
         const alpha=ctx.getImageData(0,0,64,128).data;
-        const lit=(x,y)=>alpha[(y*64+x)*4+3]!==0;
+        const lit=(x,y)=>(alpha[(y*64+x)*4+3]!==0)!==light;
         let selected=0;
         for(let r=0;r<rows;r++)for(let c=0;c<4;c++){
           let left=16,up=16,right=-1,down=-1,ink=0;
@@ -45,7 +46,12 @@ const path=require('node:path');
       }
       run(10);shot('boot');run(16);shot('home');
       key(4,22);shot('settings');key(0);key(4);shot('system');key(2);
-      key(0);key(4);shot('paper');key(4);key(2);
+      key(0);key(4);shot('paper');if(!light)key(4);key(2);
+      key(4,22);key(1);key(1);key(1);
+      for(const style of ['list','grid','orbit']){
+        key(4);key(2);shot(style);key(4,22);key(1);key(1);key(1);
+      }
+      key(2);
       for(const id of [0,1,9,3,6,7,2,4,5,8,10]){
         if(id===2){key(3);shot('games')}
         if(id===4)shot('blocksMenu');
@@ -74,7 +80,7 @@ const path=require('node:path');
         if(id===3){key(4);shot('password');key(0);key(4);shot('symbols');key(3);key(4);
           key(1);key(4);shot('network')}
         if(id===6){$('#ble').checked=true;run(10);shot('mouse');$('#ble').checked=false}
-        if(id===7){key(4);shot('cube');key(4);key(1);key(4);shot('balls');key(4);key(1);key(4);shot('level');$('#sensor').checked=false;run(12);shot('missing');$('#sensor').checked=true}
+        if(id===7){key(4);shot('cube');key(4);key(1);key(4);shot('balls');key(4);key(1);key(4);shot('level');$('#ax').value=120;$('#ay').value=-80;run(16);shot('tilted');$('#ax').value=$('#ay').value=0;$('#sensor').checked=false;run(12);shot('missing');$('#sensor').checked=true}
         if(id===10){
           key(1);shot('answer');run(480);shot('solution');
           key(4);key(4);shot('attempt');
@@ -102,15 +108,29 @@ const path=require('node:path');
         if(screenId!==-1) throw Error('Exit failed for '+id);
         key(1);
       }
+      if(Module._proof)for(let i=0;i<19;i++){window.proofPage=i;run(1);shot('proof'+i)}
+      window.proofPage=null;
       return shots;
-    });
+    },!!process.env.PAPER);
     await page.locator('[data-k="4"]').tap();
-    await page.evaluate(()=>{for(let i=0;i<20;i++)draw(last+32)});
+    await page.evaluate(()=>{draw(last+100);for(let i=0;i<20;i++)draw(last+32)});
     if(await page.evaluate(()=>screenId!==2))throw Error('Touch input failed');
+    // Exercise real keyboard events, including overlapping keys and hold-to-exit.
+    const advance=n=>page.evaluate(n=>{while(n--)draw(last+32)},n);
+    await page.keyboard.down('ArrowLeft');
+    await page.keyboard.down('ArrowUp');
+    await advance(5);
+    if(!await page.evaluate(()=>held[0]&&held[2]))throw Error('Missing chord');
+    await page.keyboard.up('ArrowUp');
+    await page.keyboard.up('ArrowLeft');
+    await page.keyboard.down('Enter');await advance(23);
+    await page.keyboard.up('Enter');await advance(12);
+    if(await page.evaluate(()=>screenId!==-1))throw Error('Keyboard exit failed');
     for(const [width,height] of [[320,568],[390,844],[768,1024]]){
       await page.setViewportSize({width,height});
-      if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))
-        throw Error('Horizontal overflow at '+width);
+      if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth ||
+        document.querySelector('.pad').getBoundingClientRect().bottom>innerHeight))
+        throw Error('Device overflow at '+width);
     }
     if(errors.length)throw Error(errors.join('\n'));
     if(process.argv[2]){

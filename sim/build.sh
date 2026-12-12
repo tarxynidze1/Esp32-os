@@ -9,9 +9,9 @@ trap 'rm -r "$tmp"' EXIT
 for name in Arduino Print Adafruit_I2CDevice Adafruit_SPIDevice Wire Adafruit_SSD1306 EEPROM WiFi WebServer esp_sntp BLESecurity BLEDevice BLEUtils BLEServer BLEHIDDevice HIDTypes; do
   touch "$tmp/$name.h"
 done
-em++ -std=c++14 -DSIM_DISPLAY -DARDUINO=10819 -I"$tmp" -I"$gfx" board.cpp -Oz --no-entry \
+em++ -std=c++14 -DSIM_DISPLAY -DARDUINO=10819 -I"$tmp" -I"$gfx" ${PROOF:+-DPROOF} board.cpp -Oz --no-entry \
   -sSINGLE_FILE=1 -sENVIRONMENT=web -sEXPORTED_RUNTIME_METHODS=HEAPU8 \
-  -sEXPORTED_FUNCTIONS=_initBoard,_frame,_pixels,_currentApp -o "$tmp/board.js"
+  -sEXPORTED_FUNCTIONS=_initBoard,_frame,_pixels,_currentApp${PROOF:+,_proof} -o "$tmp/board.js"
 python3 - "$tmp/board.js" "$gfx/Adafruit_GFX.cpp" <<'PY'
 import sys
 from pathlib import Path

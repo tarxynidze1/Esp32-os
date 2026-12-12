@@ -7,6 +7,9 @@ void keys(const char* sequence) {
 
 int main() {
   setup();
+  keys("1/3="); assert(fabs(atof(dv)-1.0/3)<1e-8);
+  keys("C1/10000="); assert(atof(dv)==.0001);
+  keys("C9nR"); assert(!strcmp(dv,"ERR") && !strcmp(calcError,"Domain")); keys("C");
   keys("1.52<+2.5=");
   assert(!strcmp(dv,"4"));
   keys("Cf9R");
@@ -14,6 +17,7 @@ int main() {
   keys("C1=2+9R=");
   assert(cEng && !strcmp(dv, "5"));
   keys("C8/0+");
+  assert(!strcmp(calcError,"Div zero"));
   assert(!oper && !strcmp(dv, "ERR"));
   keys("C999999999999*999999999999=");
   assert(atof(dv) > 9e23);
@@ -154,6 +158,8 @@ int main() {
   assert(rScore==1 && rObs[0].y<0);
   tetrisInit();
   byte expected=tNext; tSpawn(); assert(tTy==expected);
+  layout=1;savePreferences();layout=2;loadPreferences();assert(layout==1);
+  EEPROM.put(322,byte(255)); loadPreferences();assert(layout==2);
   theme=1;digital=true;mouseSpeed=2;savePreferences();
   theme=0; digital=false; mouseSpeed=0;loadPreferences();
   assert(theme==1 && digital && mouseSpeed==2);
@@ -213,6 +219,8 @@ int main() {
   while(mgOpts[mgSel]==mgAns)mgSel++;
   btnJustReleased[4]=true;loopMath();btnJustReleased[4]=false;
   assert(mgSt==MG_OVER && !mathTimedOut && attempts==3 && correct==1);
+  adxlSt=ADXL_LEVEL; btnState[0]=btnState[1]=true;tick+=50;loopADXL();
+  assert(levelZeroX==256 && levelZeroY==256);btnState[0]=btnState[1]=false;
   // Exercise transitions and rendering for the apps without a live BLE stack.
   for (int app=0; app<NUM_APPS; ++app) {
     if (app==M_BLE) continue; // No real BLE stack on the host.
