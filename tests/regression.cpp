@@ -251,5 +251,58 @@ int main() {
     assert(calcX>=calcui::keyX(0) && calcX<=calcui::keyX(3));
   }
   assert(calcX==targetCalcX);
+  // An empty final keyboard slot must not be a dead end for OK.
+  vkPage=KEY_PAGES-1;vkR=2;vkC=2;wSt=W_KEYBOARD;
+  strcpy(wPwd,"abc");btnJustReleased[4]=true;loopWifi();btnJustReleased[4]=false;
+  assert(!strcmp(wPwd,"abc") && vkPage==0 && vkR==0 && vkC==0);
+  // A failed join offers a second attempt without losing the selected network.
+  wCt=3;wSel=1;wSt=W_FAILED;wNet[1].locked=true;
+  btnJustReleased[4]=true;loopWifi();btnJustReleased[4]=false;
+  assert(wSt==W_KEYBOARD && wSel==1 && !wPwd[0]);
+  // Page 10 has five characters. Every arrow movement must land on a
+  // character or on a real control, including moves across the empty row.
+  vkPage=KEY_PAGES-1;
+  for(byte row=0; row<5; ++row)for(byte col=0;col<3;++col){
+    for(int dir:{-1,1})for(int axis:{0,1}){
+      vkR=row;vkC=col;passwordStep(axis?dir:0,axis?0:dir);
+      assert(vkR<5 && vkC<3);
+      assert(vkR==4 || (vkR==3 && vkC!=1) || wifiKey(vkR,vkC));
+    }
+  }
+  // Check intermediate steps independently of their 3x5 presentation.
+  const char* questions[]={"81:9+42","96:8","22+28","22-18","16+20","32x24","6x8"};
+  const char* steps[]={"9+42","8*12=96","42+8","12-8","26+10","640+128","42+6"};
+  for(int i=0;i<7;i++){
+    mgOpStr=questions[i];mgAns=12;
+    char step[32]={};solutionStep(step,sizeof(step));assert(!strcmp(step,steps[i]));
+  }
+  // Test scientific display with both signs and long decimal input.
+  for(double val:{1.0/7,-1.23456789e-102,1e250,-1e-300,0.0}){
+    cFormat(val);
+    assert(strlen(dv)<sizeof(dv));
+    assert(!val || fabs((atof(dv)-val)/val)<1e-6);
+    calcui::value(0,25,2,dv);calcui::value(0,41,3,dv);
+  }
+  assert(noteLineLength("draw a new clock face")==10);
+  assert(noteLineLength("clock face")==10);
+  assert(noteLineLength("the last line")==8);
+  assert(noteLineLength("12345678901")==10);
+  assert(noteLineLength("")==0);
+  // Full storage, a full editor and an empty note must remain renderable.
+  memset(nKbdBuf,'a',31);nKbdBuf[31]=0;nSt=N_EDIT_TEXT;drawNotes(0);
+  nSt=N_LIST;nSel=4;
+  for(auto &note:notes){
+    note.inUse=true;
+    strcpy(note.title,"longestname");
+    strcpy(note.text,"aaa bbbbb ccc ddddd eee fffff g");
+  }
+  drawNotes(0);nSt=N_LOOK;drawNotes(0);
+  notes[4].text[0]=0;drawNotes(0);
+  tetrisInit();tTy=0;tRot=1;tX=2;tY=16;
+  for(int i=16;i<20;i++)tBrd[i]=0x3ef;
+  tMerge();
+  assert(tSc==40 && tRows==0xf0000);
+  for(auto row:tBrd)assert(row==0);
+  for(int i=0;i<10;i++){drawTetris(0);tick+=28;}
   puts("Regression tests passed");
 }

@@ -43,5 +43,67 @@ extern "C" int proof(int page){
     cClear();cEng=false;cMaxRows=5;historyPos=-1;calcX=1;calcY=46;
     cKey('8');cKey('/');cKey('0');cKey('=');drawCalc(0);
   }
+  if(page==19){
+    cClear();cEng=false;cMaxRows=5;
+    cFormat(1.0/7);drawCalc(0);
+  }
+  if(page==20){
+    cFormat(-1.23456789e-102);drawCalc(0);
+  }
+  if(page==21){
+    const char* names[]={"travel","run","sketchbook","music","project"};
+    for(int i=0;i<MAX_NOTES;i++){
+      strcpy(notes[i].title,names[i]);
+      notes[i].inUse=true;notes[i].isTicked=i%2;
+    }
+    nSt=N_LIST;nSel=4;nSelAnimY=68;drawNotes(0);
+  }
+  if(page==22){
+    nSt=N_EDIT_TEXT;strcpy(nKbdBuf,"1234567890123456789012345678901");
+    kbdAnimX=36;kbdAnimY=77;drawNotes(0);
+  }
+  if(page==23 || page==24){
+    wSt=W_KEYBOARD;wNet[0].ssid="Library";wSel=0;vkPage=0;vkX=5;vkY=30;
+    memset(wPwd,page==23?'a':'z',63);wPwd[63]=0;drawWifi(0);
+  }
+  if(page==25){
+    wSt=W_LIST;wCt=0;drawWifi(0);
+  }
+  if(page==26){
+    wSt=W_CONNECTING;wTm=tick-8000;drawWifi(0);
+  }
+  if(page==27){
+    wSt=W_LIST;wCt=12;wSel=11;networkY.reset(51);
+    for(int i=8;i<12;i++){
+      wNet[i].ssid=String("Net ")+String(i+1);
+      wNet[i].rssi=-32-(i-8)*18;wNet[i].locked=i%2;
+    }
+    drawWifi(0);
+  }
+  if(page==28){
+    clockPage=3;remainingMs=0;counting=false;drawTime(0);
+  }
+  if(page==29){
+    stopRunning=false;stopElapsed=5999999;lapMs=5999910;clockPage=1;drawTime(0);
+  }
+  if(page==30){
+    mgSt=MG_PLAY;mgOpStr="9604:98";mgStartTime=tick-14500;
+    mgOpts[0]=100;mgOpts[1]=98;mgOpts[2]=108;mgOpts[3]=88;
+    mgSel=3;mgSelAnimY=57;drawMath(0);
+  }
+  if(page==31){
+    mgSt=MG_OVER;mgAns=98;mathTimedOut=false;drawMath(0);
+  }
+  if(page==32){
+    tetrisInit();tNext=0;tSc=1240;hiTetris=2020;
+    for(int i=13;i<20;i++)tBrd[i]=0x3ef;
+    tTy=0;tRot=1;tX=2;tY=8;drawTetris(0);
+  }
+  if(page==33){
+    sensorReady=false;isBleConnected=true;drawBLE(0);
+  }
+  if(page==34){
+    clockPage=3;minutesSet=99;remainingMs=2970000;counting=false;drawTime(0);
+  }
   return 3;
 }

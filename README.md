@@ -46,9 +46,9 @@ Up and down select a row. Left and right switch between Tools and Games. Each pa
 - Tetris uses a shuffled bag of seven pieces. Hold left/right to shift repeatedly. Up rotates, down speeds the drop. The outline shows the landing position. A line earns ten points. The level increases every five lines.
 - In Racer, Snake and Tetris, tap select to pause, resume or retry.
 - DOOM uses the 128×64 landscape orientation. Left/right switch between the original Classic map and Foundry. Select starts the game. Use up/down to turn and left/right to move. Tap select for the game action. Press up and down together to pause and view the map. Select resumes.
-- In Math, choose an answer with up or down and press select within 15 seconds. After a mistake the cross marks the answer you chose and the check mark shows the solution. Streak is the number of consecutive correct answers. The fraction counts correct answers across all attempts since boot.
+- In Math, choose an answer with up or down and press select within 15 seconds. After a mistake the cross marks the answer you chose and the check mark shows the solution. The middle line shows an equivalent calculation. RUN counts consecutive correct answers. The fraction counts correct answers across all attempts since boot.
 - In the mouse app, left cycles sensitivity. Press up and down together while connected to set neutral tilt. ADXL now includes a bubble level. In Notes, right toggles completion.
-- In Wi-Fi, select a network. Left rescans the list. In the keyboard, use minus and plus on the bottom row to switch character pages or X to cancel. The fourth row has backspace on the left and connect on the right. Passwords support up to 63 printable ASCII characters. Open networks connect directly. Select again to retry after a failed or empty scan.
+- In Wi-Fi, select a network. Left rescans the list. In the keyboard, use the two arrows on the bottom row to switch character pages or X to cancel. The fourth row has backspace on the left and connect on the right. Passwords support up to 63 printable ASCII characters. Open networks connect directly. After a failed connection, select retries the same network and left rescans. A locked network asks for a fresh password.
 - For manual time setup, stay on the network list, connect to `ESP32-C3-Clock` with the displayed AP password and open http://192.168.4.1/ . Leaving Wi-Fi closes the setup access point. A successful NTP update replaces manual time with Moscow time (UTC+3).
 - In Notes, confirm the title and then the text to create a note. The check mark saves, the cross cancels and the dash enters a space.
 
@@ -70,3 +70,9 @@ For browser smoke tests install Playwright and Chromium, then run `node sim/smok
 Navigation uses 140 ms ease-out and screen changes use 168 ms. OK acts on the logical selection when released. Hold a direction for 360 ms to repeat supported navigation at 126 ms intervals. Horizontal shortcuts on the launcher and Notes list are single actions. Motion off snaps to the destination. GPIO falling edges are latched during OLED transfers. Multiple edges of one button between polls coalesce. The display skips unchanged frames using a 1 KiB copy. A second 1 KiB buffer keeps the outgoing page during transitions.
 
 After building the simulator, run `node sim/motion.cjs frames` to capture a sequence at 28 ms intervals and check the list highlight on reversal and wrap. Run `PAPER=1 node sim/smoke.cjs` for the light palette. Simulated frame timing does not measure physical OLED performance.
+
+### App screen tests
+
+Run `node sim/interiors.cjs` to navigate all 11 apps in Chromium. Pass an output directory to capture every frame at 28 ms intervals. The test samples the actual OLED pixels for list, keypad, dialog and map movement. It checks mid-flight reversals in Calculator, Notes, Wi-Fi and Math.
+
+For boundary cases build with `PROOF=1 ./sim/build.sh`, then run `node sim/smoke.cjs specimens`. The extra screens include a full editor, a four-digit score, an exponential result, a network timeout and two different 63-character passwords that must render identically. Rebuild with `./sim/build.sh` to omit the test fixtures from the standalone HTML.
