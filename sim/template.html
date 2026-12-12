@@ -19,7 +19,16 @@ mark{background:var(--accent);color:white;padding:4px 8px;border-radius:4px}
 .brand i{width:6px;height:6px;border-radius:50%;background:#bbffba;box-shadow:0 0 7px #82ff80}
 .screen{display:grid;place-items:center;background:#080f13;border:5px solid #17191a;box-shadow:0 1px 1px #ffffff40,inset 0 2px 6px black;border-radius:16px;height:418px}
 canvas{width:192px;height:384px;image-rendering:pixelated;filter:drop-shadow(0 0 3px #89e6ff45)}
-canvas.wide{width:224px;height:112px}
+.unit:has(.wide){width:350px;padding-inline:16px}
+.unit:has(.wide) .screen{height:190px}
+canvas.wide{width:100%;height:auto;max-width:384px;aspect-ratio:2}
+.pad button[data-k]:not([data-k="4"])::before{
+ content:"";display:block;width:17px;height:13px;background:currentColor;margin:auto;
+ clip-path:polygon(50% 0,100% 100%,0 100%)
+}
+.pad [data-k="1"]::before{transform:rotate(180deg)}
+.pad [data-k="2"]::before{transform:rotate(-90deg)}
+.pad [data-k="3"]::before{transform:rotate(90deg)}
 .meta{margin:14px 2px;color:#b3b6b2;font:11px monospace;letter-spacing:1px}
 .grille{height:13px;width:50px;background:repeating-linear-gradient(90deg,#17191b 0 3px,transparent 3px 7px);transform:skew(-20deg)}
 .pad{display:grid;grid-template:repeat(3,50px) / repeat(3,56px);gap:4px;justify-content:center}
@@ -37,38 +46,41 @@ input[type=checkbox]{width:18px;height:18px}
 .foot{margin:15px 0}
 .foot button{padding:8px 13px;border-radius:8px;border:1px solid #b9b8b2;background:transparent;font-size:14px}
 button:focus-visible{outline:3px solid #239ccd}
-@media(max-width:780px){
+@media(max-width:804px){
 main{display:flex;flex-direction:column;gap:24px;padding:14px 16px}
 aside{width:min(100%,360px)}
 h1{font-size:34px;margin:12px 0 10px}
 .unit{width:256px;padding:14px 18px 23px}
 .screen{height:clamp(284px,50svh,404px)}
-canvas{height:clamp(256px,46svh,384px);width:auto}
-canvas.wide{width:192px;height:96px}
+canvas{height:clamp(256px,46svh,384px);width:auto;aspect-ratio:1/2}
+.unit:has(.wide){width:min(100%,436px);padding-inline:13px}
+.unit:has(.wide) .screen{height:clamp(150px,45vw,214px)}
+canvas.wide{width:100%;height:auto}
 .brand{font-size:13px;padding-bottom:8px}.meta{margin:10px 2px}
 .guide{min-height:0}.rule{margin:14px 0}
 }
 </style>
 <main>
 <section class="unit" aria-label="Виртуальная плата">
-<div class="brand">TRXN <i></i></div>
+<div class="brand">TRXN / POCKET <i></i></div>
 <div class="screen"><canvas width="64" height="128" aria-label="Экран OLED"></canvas></div>
 <div class="meta">ESP32–C3 <div class="grille"></div></div>
 <div class="pad">
-<button data-k="0" aria-label="Вверх">▲</button><button data-k="1" aria-label="Вниз">▼</button>
-<button data-k="2" aria-label="Влево">◀︎</button><button data-k="3" aria-label="Вправо">▶︎</button>
+<button data-k="0" aria-label="Вверх"></button><button data-k="1" aria-label="Вниз"></button>
+<button data-k="2" aria-label="Влево"></button><button data-k="3" aria-label="Вправо"></button>
 <button data-k="4" aria-label="Выбор">OK</button>
 </div>
 </section>
 <aside>
 <span class="mono"><mark>ESP32-C3</mark>　СИМУЛЯТОР</span>
-<h1>Pocket OS</h1>
+<h1>TRXN Pocket OS</h1>
 <p>Управляй кнопками на корпусе или стрелками и Enter. Удерживай OK 0,6 секунды для возврата в меню.</p>
 <div class="rule"></div>
 <div class="guide" aria-live="polite"><h2 id="name">Запуск…</h2><p id="guide"></p></div>
 <div class="rule"></div>
 <label>Наклон X <input id="ax" type="range" min="-255" max="255" value="0"></label>
 <label>Наклон Y <input id="ay" type="range" min="-255" max="255" value="0"></label>
+<label>Датчик ADXL345 <input id="sensor" type="checkbox" checked></label>
 <label>Имитация BLE <input id="ble" type="checkbox"></label>
 <div class="foot"><button id="zero">Выровнять</button><button id="reset">Перезапустить</button></div>
 <p class="hint">Скетч работает локально. Датчик и сети виртуальные. Не вводи настоящий пароль. При перезапуске данные симулятора сбрасываются.</p>
@@ -77,18 +89,17 @@ canvas.wide{width:192px;height:96px}
 <script>
 const $=s=>document.querySelector(s),canvas=$('canvas'),ctx=canvas.getContext('2d');
 const hints=[
-['Часы','Влево и вправо — часы, секундомер и установка времени. OK запускает или останавливает секундомер, вниз сбрасывает.'],
-['Калькулятор','Выбери клавишу стрелками и нажми OK. Внизу есть десятичная точка, удаление и переключатель научного режима.'],
-['Гонки','Используй влево и вправо либо ползунок X. OK ставит игру на паузу и продолжает её.'],
+['Часы','Влево и вправо — часы, секундомер, настройка и таймер. Вверх меняет циферблат или фиксирует круг. В таймере стрелки меняют минуты. OK — пуск или пауза, вниз сбрасывает остановленный секундомер.'],
+['Калькулятор','Выбери клавишу стрелками и нажми OK. Внизу есть десятичная точка, удаление и переключатель научного режима. Вверх с верхнего ряда открывает историю.'],
+['Гонки','Используй влево и вправо либо ползунок X. Вверх — ускорение, вниз — торможение. OK запускает гонку и переключает паузу.'],
 ['Wi-Fi','Здесь только тестовые сети. Для подключения выбери сеть и нажми > на экранной клавиатуре.'],
-['Тетрис','Вверх — поворот, вниз — ускорение. Контур показывает место посадки. OK — пауза.'],
-['Блоки','Выбери фигуру и место стрелками, подтверди кнопкой OK. Удержание отменяет размещение.'],
-['Змейка','Поворачивай стрелками, собирай яблоки. OK ставит игру на паузу.'],
-['BLE-мышь','Включи имитацию BLE. Наклоняй датчик ползунками. Влево меняет чувствительность. Настоящий курсор не двигается.'],
+['Тетрис','Вверх — поворот, вниз — ускорение. Удерживай влево или вправо для повтора. Контур показывает место посадки. OK — пауза.'],
+['Змейка','Начни кнопкой OK или стрелкой. Поворачивай стрелками, собирай яблоки. Пока полоска не погасла, яблоко даёт два очка. OK ставит игру на паузу.'],
+['BLE-мышь','Включи имитацию BLE. Наклоняй датчик ползунками. Влево меняет чувствительность. Вверх и вниз вместе задают ноль. Настоящий курсор не двигается.'],
 ['Акселерометр','Выбери режим кнопкой OK. Двигай ползунки X и Y, чтобы наклонить виртуальную плату.'],
-['DOOM','Экран поворачивается горизонтально. Вверх и вниз — поворот, влево и вправо — движение. Короткое OK — действие.'],
+['DOOM','Влево и вправо выбирают карту, OK запускает игру. Вверх и вниз — поворот, влево и вправо — движение. Короткое OK — действие. Вверх и вниз вместе открывают карту и паузу, OK продолжает игру.'],
 ['Заметки','OK открывает меню. Вправо отмечает задачу. В редакторе галочка сохраняет, крестик отменяет.'],
-['Математика','Выбери ответ и нажми OK за 15 секунд. При ошибке появится разбор примера.'],
+['Математика','Выбери строку стрелками вверх или вниз и нажми OK за 15 секунд. При ошибке появится разбор примера.'],
 ['Главное меню','Вверх и вниз — выбор. Влево и вправо — инструменты или игры. Удерживай OK для настроек.'],
 ['Настройки','OK меняет параметр. Влево — назад. Можно отключить анимацию и приглушить свечение экрана.']
 ];
@@ -115,11 +126,11 @@ window.onblur=()=>keys.forEach((_,i)=>press(i,false));
 $('#zero').onclick=()=>{$('#ax').value=$('#ay').value=0};
 $('#reset').onclick=()=>location.reload();
 function draw(when){
-  let dt=Math.round(Math.min(55,when-last));
-  if(dt>=23){
+  let dt=Math.round(Math.min(100,when-last));
+  if(dt>=28){
     t+=dt;last=when;
     let buttons=held.reduce((bits,h,i)=>bits|((h||t<=until[i])<<i),0);
-    const flags=Module._frame(dt,buttons,+$('#ax').value,+$('#ay').value,+$('#ble').checked);
+    const flags=Module._frame(dt,buttons,+$('#ax').value,+$('#ay').value,+$('#ble').checked,+$('#sensor').checked);
     let portrait=(flags&3)===3, w=portrait?64:128,h=portrait?128:64;
     if(canvas.width!==w){canvas.width=w;canvas.height=h;canvas.classList.toggle('wide',!portrait)}
     const offset=Module._pixels(),raw=Module.HEAPU8,im=ctx.createImageData(w,h);
@@ -132,7 +143,7 @@ function draw(when){
     ctx.putImageData(im,0,0);
     let id=Module._currentApp();
     if(id!==screenId){
-      screenId=id;const [name,text]=hints[id<0?11-id:id];
+      screenId=id;const [name,text]=hints[id<0?hints.length-3-id:id];
       $('#name').textContent=name;$('#guide').textContent=text;
     }
   }

@@ -16,7 +16,7 @@ using std::isfinite;
 #define PI M_PI
 enum {LOW, INPUT_PULLUP, SSD1306_WHITE=1, SSD1306_BLACK=0, SSD1306_INVERSE=2, SSD1306_SWITCHCAPVCC,
       ESP_LE_AUTH_BOND, ESP_IO_CAP_NONE, ESP_BLE_ENC_KEY_MASK, ESP_BLE_ID_KEY_MASK,
-      HTTP_GET, HTTP_POST, WL_CONNECTED, WIFI_SCAN_RUNNING=-1, WIFI_SCAN_FAILED=-2};
+      WIFI_AUTH_OPEN, HTTP_GET, HTTP_POST, WL_CONNECTED, WIFI_SCAN_RUNNING=-1, WIFI_SCAN_FAILED=-2};
 struct String : std::string {
   String(const char* s=""):std::string(s){}
   String(const std::string& s):std::string(s){}
@@ -40,7 +40,7 @@ unsigned esp_random(){return (unsigned)rand()+32572356u;}
 struct { NOOP(begin) NOOP(println) } Serial;
 struct {
   byte data[512]{};
-  bool begin(int){return true;} NOOP(commit)
+  bool begin(int){return true;} bool commit(){return true;}
   template<class T> void get(int pos,T& v){memcpy(&v,data+pos,sizeof(v));}
   template<class T> void put(int pos,const T& v){memcpy(data+pos,&v,sizeof(v));}
   byte read(int pos){return data[pos];}
@@ -83,6 +83,7 @@ struct {
   int scanNetworks(bool){scanAt=tick;return WIFI_SCAN_RUNNING;}
   int scanComplete(){return scanAt && tick-scanAt<800?WIFI_SCAN_RUNNING:result;}
   String SSID(int i=-1){return i<0?network:i==0?"Studio":i==1?"Wokwi-GUEST":"Demo Net";}
+  int encryptionType(int i){return i==1?WIFI_AUTH_OPEN:99;}
   int RSSI(int i=0){return -45-17*i;}
   int status(){return link;}
 } WiFi;
