@@ -7,7 +7,11 @@ void keys(const char* sequence) {
 
 int main() {
   setup();
-  keys("1=2+9R=");
+  keys("1.52<+2.5=");
+  assert(!strcmp(dv,"4"));
+  keys("Cf9R");
+  assert(cEng && cMaxRows==6 && !strcmp(dv,"3"));
+  keys("C1=2+9R=");
   assert(cEng && !strcmp(dv, "5"));
   keys("C8/0+");
   assert(!oper && !strcmp(dv, "ERR"));
@@ -99,14 +103,34 @@ int main() {
   spawnWave(100);
   tick+=3100; current_wave=100; updateEntities();
   assert(enemies_spawned && num_entities<=MAX_ENTITIES);
+  btnJustReleased[4]=true;
+  clockPage=1;
+  loopTime();
+  tick+=1234; loopTime();
+  assert(!stopRunning && stopwatchMs()==1234);
+  motion=false; lowLight=true; savePreferences();
+  motion=true; lowLight=false; loadPreferences();
+  assert(!motion && lowLight && EEPROM.read(500)==0x47);
+  motion=true; lowLight=false;
+  racerInit(); loopRacer();
+  assert(paused);
+  loopRacer();
+  assert(!paused);
+  btnJustReleased[4]=false;
+  btnState[3]=true; tick+=32; updateRacer(); btnState[3]=false;
+  assert(rX>27);
+  tetrisInit();
+  byte expected=tNext; tSpawn(); assert(tTy==expected);
   // Exercise transitions and rendering for the apps without a live BLE stack.
   for (int app=0; app<NUM_APPS; ++app) {
     if (app==M_BLE) continue; // No real BLE stack on the host.
-    cameraX=targetCameraX=0; mSel=app;
+    cameraX=targetCameraX=0;
+    for (byte group=0; group<2; ++group) for (byte row=0; row<6; ++row)
+      if (pages[group][row]==app) {menuPage=group; menuRow[group]=row;}
     btnJustReleased[4]=true; loopMenu();
     btnJustReleased[4]=false;
     for(int i=0; i<120; ++i){ tick+=38; loop(); }
-    assert(cameraX==64);
+    assert(cameraX==64 && activeApp==app);
     display.setRotation(3);
   }
   puts("Regression tests passed");
