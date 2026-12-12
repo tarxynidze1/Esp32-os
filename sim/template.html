@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TRXN · Pocket OS</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--accent:#ee5727;--fg:#202322;--paper:#f0eee8}
+body{margin:0;color:var(--fg);background:var(--paper);font:16px/1.45 system-ui,sans-serif}
+main{min-height:100svh;display:grid;align-items:center;justify-content:center;grid-template-columns:350px 330px;gap:clamp(40px,7vw,120px);padding:36px}
+h1{font-size:54px;line-height:1;letter-spacing:-3px;margin:16px 0 28px}
+h2{font-size:21px;margin:24px 0 6px;letter-spacing:-.6px}
+p{margin:0 0 16px}
+.mono,small{font:bold 12px/1.4 monospace;letter-spacing:1px}
+mark{background:var(--accent);color:white;padding:4px 8px;border-radius:4px}
+.unit{justify-self:center;background:linear-gradient(115deg,#474a4a,#34383a 28%,#2f3233 90%);box-shadow:inset 2px 2px 3px #ffffff60,inset -2px -2px 2px #0006,0 7px 0 #17191a,0 14px 12px #28262033,10px 27px 38px #28262038;border-radius:32px 32px 53px 53px;width:288px;padding:19px 25px 32px;user-select:none;-webkit-user-select:none}
+.brand,.meta,.foot,label{display:flex;align-items:center;justify-content:space-between}
+.brand{color:#e6e4db;letter-spacing:2px;padding:0 5px 12px;font:bold 15px monospace}
+.brand i{width:6px;height:6px;border-radius:50%;background:#bbffba;box-shadow:0 0 7px #82ff80}
+.screen{display:grid;place-items:center;background:#080f13;border:5px solid #17191a;box-shadow:0 1px 1px #ffffff40,inset 0 2px 6px black;border-radius:16px;height:418px}
+canvas{width:192px;height:384px;image-rendering:pixelated;filter:drop-shadow(0 0 3px #89e6ff45)}
+canvas.wide{width:224px;height:112px}
+.meta{margin:14px 2px;color:#b3b6b2;font:11px monospace;letter-spacing:1px}
+.grille{height:13px;width:50px;background:repeating-linear-gradient(90deg,#17191b 0 3px,transparent 3px 7px);transform:skew(-20deg)}
+.pad{display:grid;grid-template:repeat(3,50px) / repeat(3,56px);gap:4px;justify-content:center}
+button{border:0;cursor:pointer;color:inherit;font:inherit;touch-action:none;-webkit-touch-callout:none}
+.pad button{border-radius:13px;background:linear-gradient(#626565,#474a4a);box-shadow:inset 0 1px 1px #ffffff52,0 4px 1px #141617,0 4px 5px #0006;color:#ecefe8;font-size:21px}
+.pad button.on{transform:translateY(3px);box-shadow:inset 0 1px 4px #0009}
+.pad [data-k="4"]{background:linear-gradient(#ff7640,#eb5019);font:bold 14px monospace;letter-spacing:1px}
+[data-k="0"]{grid-area:1/2}[data-k="1"]{grid-area:3/2}[data-k="2"]{grid-area:2/1}[data-k="3"]{grid-area:2/3}[data-k="4"]{grid-area:2/2}
+.rule{height:1px;background:#bcbcb6;margin:20px 0}
+.guide{min-height:116px}
+.hint{color:#535651;font-size:14px}
+label{padding:6px 0;gap:12px;font-size:14px}
+input{accent-color:var(--accent);width:170px;margin:0}
+input[type=checkbox]{width:18px;height:18px}
+.foot{margin:15px 0}
+.foot button{padding:8px 13px;border-radius:8px;border:1px solid #b9b8b2;background:transparent;font-size:14px}
+button:focus-visible{outline:3px solid #239ccd}
+@media(max-width:780px){
+main{display:flex;flex-direction:column;gap:24px;padding:14px 16px}
+aside{width:min(100%,360px)}
+h1{font-size:34px;margin:12px 0 10px}
+.unit{width:256px;padding:14px 18px 23px}
+.screen{height:clamp(284px,50svh,404px)}
+canvas{height:clamp(256px,46svh,384px);width:auto}
+canvas.wide{width:192px;height:96px}
+.brand{font-size:13px;padding-bottom:8px}.meta{margin:10px 2px}
+.guide{min-height:0}.rule{margin:14px 0}
+}
+</style>
+<main>
+<section class="unit" aria-label="Виртуальная плата">
+<div class="brand">TRXN <i></i></div>
+<div class="screen"><canvas width="64" height="128" aria-label="Экран OLED"></canvas></div>
+<div class="meta">ESP32–C3 <div class="grille"></div></div>
+<div class="pad">
+<button data-k="0" aria-label="Вверх">▲</button><button data-k="1" aria-label="Вниз">▼</button>
+<button data-k="2" aria-label="Влево">◀︎</button><button data-k="3" aria-label="Вправо">▶︎</button>
+<button data-k="4" aria-label="Выбор">OK</button>
+</div>
+</section>
+<aside>
+<span class="mono"><mark>ESP32-C3</mark>　СИМУЛЯТОР</span>
+<h1>Pocket OS</h1>
+<p>Управляй кнопками на корпусе или стрелками и Enter. Удерживай OK 0,6 секунды для возврата в меню.</p>
+<div class="rule"></div>
+<div class="guide" aria-live="polite"><h2 id="name">Запуск…</h2><p id="guide"></p></div>
+<div class="rule"></div>
+<label>Наклон X <input id="ax" type="range" min="-255" max="255" value="0"></label>
+<label>Наклон Y <input id="ay" type="range" min="-255" max="255" value="0"></label>
+<label>Имитация BLE <input id="ble" type="checkbox"></label>
+<div class="foot"><button id="zero">Выровнять</button><button id="reset">Перезапустить</button></div>
+<p class="hint">Скетч работает локально. Датчик и сети виртуальные. Не вводи настоящий пароль. При перезапуске данные симулятора сбрасываются.</p>
+</aside>
+</main>
+<script>
+const $=s=>document.querySelector(s),canvas=$('canvas'),ctx=canvas.getContext('2d');
+const hints=[
+['Часы','Влево и вправо — часы, секундомер и установка времени. OK запускает или останавливает секундомер, вниз сбрасывает.'],
+['Калькулятор','Выбери клавишу стрелками и нажми OK. Внизу есть десятичная точка, удаление и переключатель научного режима.'],
+['Гонки','Используй влево и вправо либо ползунок X. OK ставит игру на паузу и продолжает её.'],
+['Wi-Fi','Здесь только тестовые сети. Для подключения выбери сеть и нажми > на экранной клавиатуре.'],
+['Тетрис','Вверх — поворот, вниз — ускорение. Контур показывает место посадки. OK — пауза.'],
+['Блоки','Выбери фигуру и место стрелками, подтверди кнопкой OK. Удержание отменяет размещение.'],
+['Змейка','Поворачивай стрелками, собирай яблоки. OK ставит игру на паузу.'],
+['BLE-мышь','Включи имитацию BLE. Наклоняй датчик ползунками. Влево меняет чувствительность. Настоящий курсор не двигается.'],
+['Акселерометр','Выбери режим кнопкой OK. Двигай ползунки X и Y, чтобы наклонить виртуальную плату.'],
+['DOOM','Экран поворачивается горизонтально. Вверх и вниз — поворот, влево и вправо — движение. Короткое OK — действие.'],
+['Заметки','OK открывает меню. Вправо отмечает задачу. В редакторе галочка сохраняет, крестик отменяет.'],
+['Математика','Выбери ответ и нажми OK за 15 секунд. При ошибке появится разбор примера.'],
+['Главное меню','Вверх и вниз — выбор. Влево и вправо — инструменты или игры. Удерживай OK для настроек.'],
+['Настройки','OK меняет параметр. Влево — назад. Можно отключить анимацию и приглушить свечение экрана.']
+];
+const keys=[0,1,2,3,4].map(k=>$('[data-k="'+k+'"]')), held=Array(5).fill(false),until=Array(5).fill(0);
+let t=0, last=0, screenId=-99, ready=false;
+function press(k,v){
+  held[k]=v; keys[k].classList.toggle('on',v);
+  if(v)until[k]=t+65;
+}
+keys.forEach((b,i)=>{
+  b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);press(i,true)};
+  b.onpointerup=b.onlostpointercapture=b.onpointercancel=()=>press(i,false);
+  b.oncontextmenu=e=>e.preventDefault();
+  b.onclick=e=>{if(!e.detail){press(i,true);press(i,false)}};
+});
+const names=['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter'];
+function onkey(e){
+  if(e.target.tagName==="INPUT" && e.key!=="Enter")return;
+  let i=names.indexOf(e.key);if(i<0)return;
+  e.preventDefault();if(!e.repeat)press(i,e.type==='keydown');
+}
+window.onkeydown=window.onkeyup=onkey;
+window.onblur=()=>keys.forEach((_,i)=>press(i,false));
+$('#zero').onclick=()=>{$('#ax').value=$('#ay').value=0};
+$('#reset').onclick=()=>location.reload();
+function draw(when){
+  let dt=Math.round(Math.min(55,when-last));
+  if(dt>=23){
+    t+=dt;last=when;
+    let buttons=held.reduce((bits,h,i)=>bits|((h||t<=until[i])<<i),0);
+    const flags=Module._frame(dt,buttons,+$('#ax').value,+$('#ay').value,+$('#ble').checked);
+    let portrait=(flags&3)===3, w=portrait?64:128,h=portrait?128:64;
+    if(canvas.width!==w){canvas.width=w;canvas.height=h;canvas.classList.toggle('wide',!portrait)}
+    const offset=Module._pixels(),raw=Module.HEAPU8,im=ctx.createImageData(w,h);
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      let u=portrait?y:x,v=portrait?63-x:y;
+      const on=((raw[offset+u+(v>>3)*128]>>(v&7))&1)^((flags>>2)&1);
+      if(on){let p=(x+y*w)*4;im.data.set([202,242,255,255],p)}
+    }
+    canvas.style.opacity=(flags&8)?'.42':'1';
+    ctx.putImageData(im,0,0);
+    let id=Module._currentApp();
+    if(id!==screenId){
+      screenId=id;const [name,text]=hints[id<0?11-id:id];
+      $('#name').textContent=name;$('#guide').textContent=text;
+    }
+  }
+  requestAnimationFrame(draw);
+}
+var Module={onRuntimeInitialized(){let d=new Date();Module._initBoard(d.getHours(),d.getMinutes(),d.getSeconds());ready=true;requestAnimationFrame(draw)}};
+/*BOOT*/
+</script>
+</html>
