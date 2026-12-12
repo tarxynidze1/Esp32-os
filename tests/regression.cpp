@@ -89,13 +89,33 @@ int main() {
   assert(!notes[1].inUse);
 
   snakeInit();
+  tick+=6000;loopSnake();
+  assert(snakeReady && !snkDead && snk[0].y==15);
+  int startLength=snkLen;
   btnJustPressed[2]=true; loopSnake();
   btnJustPressed[2]=false; btnJustPressed[1]=true;
   snkFX=6; snkFY=15; tick+=300; loopSnake();
-  assert(!snkDead && snkLen==5 && snkScore==1);
+  assert(!snkDead && snkLen==startLength+1 && snkScore==2);
   for(int i=0;i<snkLen;i++) assert(snkFX!=snk[i].x || snkFY!=snk[i].y);
   btnJustPressed[1]=false;
-  doomInit();
+  snkFX=5;snkFY=15;tick+=5100;loopSnake();
+  assert(snkScore==3 && snkLen==startLength+2);
+  arena::foundry=false;
+  for(int y=0;y<32;y++)for(int x=0;x<32;x++)assert(getBlockAt(x,y)==level_map[y*32+x]);
+  arena::choosing=true;doomRunning=true;
+  btnJustPressed[3]=true;loopDoom();btnJustPressed[3]=false;
+  assert(arena::foundry && getBlockAt(19,14)==E_WALL);
+  btnJustReleased[4]=true;loopDoom();btnJustReleased[4]=false;
+  assert(!arena::choosing && getBlockAt(int(player.x),int(player.y))==E_FLOOR);
+  assert(arenaVisible(22.5,15.5));
+  assert(!arenaVisible(22.5,12.5));
+  assert(arenaVisible(16,16));
+  for(int i=0;i<num_entities;i++)assert(getBlockAt(int(entity[i].x),int(entity[i].y))==E_FLOOR);
+  btnState[0]=btnState[1]=true;loopDoom();
+  assert(paused);uint32_t waveAt=wave_start_time;
+  tick+=2000;btnState[0]=btnState[1]=false;btnJustReleased[4]=true;loopDoom();
+  assert(!paused && wave_start_time-waveAt==2000);
+  btnJustReleased[4]=false;doomRunning=false;
   num_entities=0;
   spawnEntity(E_ENEMY,player.x+2,player.y);
   entity[0].health=0; entity[0].state=S_DEAD;
@@ -103,6 +123,13 @@ int main() {
   spawnWave(100);
   tick+=3100; current_wave=100; updateEntities();
   assert(enemies_spawned && num_entities<=MAX_ENTITIES);
+  for(int i=0;i<80;i++){
+    btnState[0]=(i%2)!=0;btnState[3]=(i%3)!=0;
+    tick+=32;runDoomFrame();
+    for(float z:zbuffer)assert(isfinite(z) && z>0);
+    assert(getBlockAt(int(player.x),int(player.y))==E_FLOOR);
+  }
+  btnState[0]=btnState[3]=false;
   btnJustReleased[4]=true;
   clockPage=1;
   loopTime();
@@ -119,6 +146,12 @@ int main() {
   btnJustReleased[4]=false;
   btnState[3]=true; tick+=32; updateRacer(); btnState[3]=false;
   assert(rX>27);
+  racerInit();rObs[0].y=99;rObs[0].x=27;tick+=32;updateRacer();
+  assert(rGameOver);
+  racerInit();rObs[0].y=99;rObs[0].x=9;tick+=32;updateRacer();
+  assert(!rGameOver);
+  rObs[0].y=128;tick+=32;updateRacer();
+  assert(rScore==1 && rObs[0].y<0);
   tetrisInit();
   byte expected=tNext; tSpawn(); assert(tTy==expected);
   theme=1;digital=true;mouseSpeed=2;savePreferences();
@@ -133,27 +166,58 @@ int main() {
   keys("C7*8=");
   assert(!strcmp(history[0].expression,"7*8") && !strcmp(history[0].result,"56"));
   keys("C1/0="); assert(!strcmp(history[0].result,"56"));
+  keys("C48*12=");
+  assert(resultEntry==0 && !strcmp(dv,"576"));
+  keys("fR");
+  assert(cEng && resultEntry==0 && !strcmp(dv,"24"));
+  assert(!strcmp(history[0].expression,"v576") && !strcmp(history[1].result,"576"));
+  keys("^");
+  assert(!strcmp(history[0].expression,"24^") && !strcmp(dv,"576"));
+  historyPos=0;
+  btnJustPressed[0]=true;loopCalc();btnJustPressed[0]=false;
+  assert(historyPos==1);
+  btnJustReleased[4]=true;loopCalc();btnJustReleased[4]=false;
+  assert(historyPos==-1 && !strcmp(dv,"24") && resultEntry==1);
+  keys("C9nR");
+  assert(!strcmp(dv,"ERR") && !strcmp(history[0].result,"576"));
+  keys("C");
+  assert(!cEng && resultEntry==-1 && !strcmp(dv,"0"));
+  bagLeft=0;
+  for(int bag=0;bag<20;bag++){
+    int seen=0;
+    for(int i=0;i<7;i++)seen|=1<<nextPiece();
+    assert(seen==127);
+  }
+  tetrisInit();tTy=0;tRot=1;tX=-2;tY=3;
+  btnJustPressed[0]=true;loopTetris();btnJustPressed[0]=false;
+  assert(tRot==2 && tX==0 && !tCol(tX,tY,tRot));
   tetrisInit(); tTy=0;tX=3;tY=18;tRot=0;tBrd[19]=0x387;
-  tMerge();assert(tRows==(1u<<19) && tSc==10 && !tBrd[19]);
-  blocksInit();for(int i=0;i<8;i++)grid[i][3]=grid[4][i]=1;
-  bCheckLines();assert(bRows==16 && bCols==8 && bScore==250);
-  jump::reset(); jump::x=0;btnState[2]=true;tick+=32;jump::step();
-  assert(jump::x>60 && jump::x<64);btnState[2]=false;
-  jump::y=139;jump::vy=1;jump::climb=340;tick+=32;jump::step();
-  int stored=0;EEPROM.get(324,stored);assert(jump::lost && stored==34);
+  tBrd[18]=finish[1][18]=1;
+  tMerge();
+  assert(tRows==(1u<<19) && tSc==10 && tBrd[19]==1 && finish[1][19]==1);
+  assert(!tBrd[18] && !finish[1][18]);
   Wire.count=6;btnState[0]=btnState[1]=true;tick+=32;loopBLE();
   assert(zeroX==256 && zeroY==256 && !mouse.report[3]);
   btnState[0]=btnState[1]=false;
   tick+=32;loopBLE();assert(!mouse.report[1]&&!mouse.report[2]);
-  mathInit();mgSel=0;mgOpts[0]=mgAns;btnJustReleased[4]=true;
+  mathInit();
+  btnJustPressed[1]=true;loopMath();btnJustPressed[1]=false;
+  assert(mgSel==1);
+  btnJustPressed[0]=true;loopMath();btnJustPressed[0]=false;
+  assert(mgSel==0);
+  mgOpts[0]=mgAns;btnJustReleased[4]=true;
   loopMath(); assert(correct==1 && attempts==1 && mgLevel==2);
   btnJustReleased[4]=false;tick+=15000;loopMath();
-  assert(mgSt==MG_OVER && attempts==2);
+  assert(mgSt==MG_OVER && attempts==2 && mathTimedOut);
+  mathInit();
+  while(mgOpts[mgSel]==mgAns)mgSel++;
+  btnJustReleased[4]=true;loopMath();btnJustReleased[4]=false;
+  assert(mgSt==MG_OVER && !mathTimedOut && attempts==3 && correct==1);
   // Exercise transitions and rendering for the apps without a live BLE stack.
   for (int app=0; app<NUM_APPS; ++app) {
     if (app==M_BLE) continue; // No real BLE stack on the host.
     cameraX=targetCameraX=0;
-    for (byte group=0; group<2; ++group) for (byte row=0; row<6+group; ++row)
+    for (byte group=0; group<2; ++group) for (byte row=0; row<pageSize[group]; ++row)
       if (pages[group][row]==app) {menuPage=group; menuRow[group]=row;}
     btnJustReleased[4]=true; loopMenu();
     btnJustReleased[4]=false;

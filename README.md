@@ -24,20 +24,23 @@ pio run --target upload
 
 The project uses the ESP32-C3 DevKitM-1 board profile with the SuperMini pins above, Arduino-ESP32 2.0.17 and the 3 MB Huge APP partition layout without OTA. Back up important flash data before changing partition layouts. The default 1.25 MB application partition is too small for this build.
 
-For Arduino IDE, put `Esp32os.ino`, `PocketUI.h`, `Orbit.h` and `Jump.h` together in an `Esp32os` directory, install the core and libraries listed in `platformio.ini`, select ESP32C3 Dev Module, 4 MB flash and Huge APP. The tested build uses PlatformIO.
+For Arduino IDE, put `Esp32os.ino`, `PocketUI.h`, `CalculatorUI.h`, `Orbit.h`, `Arcade.h` and `Arena.h` together in an `Esp32os` directory, install the core and libraries listed in `platformio.ini`, select ESP32C3 Dev Module, 4 MB flash and Huge APP. The tested build uses PlatformIO.
 
 ## Pocket shell
 
-Up and down select a row. Left and right switch between Tools and Games. Each page remembers the last selection. Hold select on the home screen to adjust animations, brightness and automatic dimming after 60 seconds in the launcher. Paper switches the portrait palette. System shows available heap on hardware. Bytes 320–321 store preferences and 324–327 store the Jump record. Existing notes and records keep their offsets.
+Up and down select a row. Left and right switch between Tools and Games. Each page remembers the last selection. Hold select on the home screen to adjust animations, brightness and automatic dimming after 60 seconds in the launcher. Paper switches the portrait palette. System shows available heap on hardware. Bytes 320–321 store preferences. Existing notes and records keep their offsets.
 
 ## Controls
 
-- Press select briefly to confirm. Hold it for 600 ms to return to the menu. In Blocks the first hold cancels placement.
-- Clock uses left and right to switch between the clock, stopwatch manual time entry and a countdown. Up/down switch the clock face, adjust the timer from 1 to 99 minutes or change a time field. Up stores the current lap while the stopwatch runs. Select starts or pauses the stopwatch. Down resets it while stopped. To set local time, use up and down and confirm hours and minutes separately.
-- Calculator adds decimal input, backspace, sign change and scientific mode on the bottom row. Use `f` to switch or enter `1=` as before. Press up from the top row to recall one of five binary results from RAM. R, ^, si and co calculate square root, square, sine and cosine in radians.
-- In Racer, Snake and Tetris, tap select to pause or resume. Start Racer with select or a steering key. Racer also accepts left and right steering without a sensor. Tetris shows the next piece and its landing outline. In Blast, a cross indicates an occupied cell.
-- In Jump, steer left and right, wrapping at either edge. Jumping is automatic. Select pauses or retries. Each ten pixels climbed earns a point.
-- In Math, use up and down to choose an answer. Run counts consecutive correct answers. The fraction shows correct answers across all attempts since boot. The solution appears after a wrong answer or timeout.
+- Press select briefly to confirm. Hold it for 600 ms to return to the menu.
+- Clock uses left and right to switch between the clock, stopwatch, manual time entry and a countdown. Up/down switch the clock face, adjust the timer from 1 to 99 minutes or change a time field. Up stores the current lap while the stopwatch runs. Select starts or pauses the stopwatch. Down resets it while stopped. To set local time, use up and down and confirm hours and minutes separately.
+- Calculator has 20 keys in basic mode and 24 in scientific mode. The `ƒx` key switches layouts. Entering `1=` still opens scientific mode. The top row adds square root, square, sine and cosine in radians. AC clears the display and returns to the basic layout. Press up from the top row to see the last five successful calculations in RAM. Up selects older entries, down selects newer ones, left cancels and select recalls a result.
+- Racer starts with select or a steering key. Steer with left/right or the accelerometer. Hold up to accelerate or down to brake. Each car passed scores one point.
+- Snake starts with any key. Apples collected within five seconds score two points, then one. The bar under the score shows the remaining bonus time.
+- Tetris uses a shuffled bag of seven pieces. Hold left/right to shift repeatedly. Up rotates, down speeds the drop. The outline shows the landing position. A line earns ten points. The level increases every five lines.
+- In Racer, Snake and Tetris, tap select to pause, resume or retry.
+- DOOM uses the 128×64 landscape orientation. Left/right switch between the original Classic map and Foundry. Select starts the game. Use up/down to turn and left/right to move. Tap select for the game action. Press up and down together to pause and view the map. Select resumes.
+- In Math, choose an answer with up or down and press select within 15 seconds. After a mistake the cross marks the answer you chose and the check mark shows the solution. Streak is the number of consecutive correct answers. The fraction counts correct answers across all attempts since boot.
 - In the mouse app, left cycles sensitivity. Press up and down together while connected to set neutral tilt. ADXL now includes a bubble level. In Notes, right toggles completion.
 - In Wi-Fi, select a network. Left rescans the list. In the keyboard, use minus and plus on the bottom row to switch character pages or X to cancel. The fourth row has backspace on the left and connect on the right. Passwords support up to 63 printable ASCII characters. Open networks connect directly. Select again to retry after a failed or empty scan.
 - For manual time setup, stay on the network list, connect to `ESP32-C3-Clock` with the displayed AP password and open http://192.168.4.1/ . Leaving Wi-Fi closes the setup access point. A successful NTP update replaces manual time with Moscow time (UTC+3).

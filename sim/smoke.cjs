@@ -21,23 +21,51 @@ const path=require('node:path');
         if(!data.some(x=>x)) throw Error('Empty screen '+name);
         shots[name]=canvas.toDataURL().split(',')[1];
       }
+      // Check the actual GFX framebuffer. Each key sits in a 16-by-16
+      // cell with an unlit one-pixel margin on all four sides.
+      function checkKeys(rows){
+        const top=rows===6?30:46;
+        const alpha=ctx.getImageData(0,0,64,128).data;
+        const lit=(x,y)=>alpha[(y*64+x)*4+3]!==0;
+        let selected=0;
+        for(let r=0;r<rows;r++)for(let c=0;c<4;c++){
+          let left=16,up=16,right=-1,down=-1,ink=0;
+          for(let y=0;y<16;y++)for(let x=0;x<16;x++){
+            if(!lit(c*16+x,top-1+16*r+y))continue;
+            left=Math.min(left,x);up=Math.min(up,y);
+            right=Math.max(right,x);down=Math.max(down,y);
+            if(x>=3 && x<=12 && y>=3 && y<=12)ink++;
+          }
+          if(left!==1||up!==1||right!==14||down!==14)
+            throw Error('Key bounds '+[rows,r,c,left,up,right,down]);
+          if(ink===0||ink===100)throw Error('Missing legend '+[rows,r,c]);
+          if(ink>50)selected++;
+        }
+        if(selected!==1)throw Error('Expected one highlighted key');
+      }
       run(10);shot('boot');run(16);shot('home');
       key(4,22);shot('settings');key(0);key(4);shot('system');key(2);
       key(0);key(4);shot('paper');key(4);key(2);
-      for(const id of [0,1,10,3,7,8,2,4,5,6,9,11,12]){
+      for(const id of [0,1,9,3,6,7,2,4,5,8,10]){
         if(id===2){key(3);shot('games')}
+        if(id===4)shot('blocksMenu');
         key(4);
         if(screenId!==id)throw Error('Expected '+id+' got '+screenId);
         if(id===3){shot('scan');run(24)}
-        if(id===2){shot('start');key(4);run(36)}
+        if(id===2){shot('start');key(4);run(36);shot('raceFar');run(19)}
         shot('app'+id);
         if(id===0){key(0);shot('digital');key(3);key(4);shot('chrono');key(4);key(3);shot('set');key(3);shot('timer')}
         if(id===1){
+          checkKeys(5);
           key(4);key(1);key(1);key(1);key(2);key(4);key(3);
           key(1);key(1);key(4);key(0);key(0);key(2);key(2);key(4);
-          shot('result');key(1);key(3);key(4);shot('scientific');key(0);shot('history');
+          shot('result');key(1);key(3);key(4);shot('scientific');
+          checkKeys(6);
+          // Square the result and take the root. Recall the middle row.
+          key(2);key(2);key(4);key(2);key(4);key(0);shot('history');
+          key(0);shot('recall');key(4);shot('recalled');
         }
-        if(id===10){
+        if(id===9){
           key(4);shot('editor');
           for(let n=0;n<2;n++){key(4);key(0);key(2);key(2);key(4)}
           key(3);run(48);shot('done');key(4);shot('actions');
@@ -45,13 +73,31 @@ const path=require('node:path');
         }
         if(id===3){key(4);shot('password');key(0);key(4);shot('symbols');key(3);key(4);
           key(1);key(4);shot('network')}
-        if(id===7){$('#ble').checked=true;run(10);shot('mouse');$('#ble').checked=false}
-        if(id===8){key(4);shot('cube');key(4);key(1);key(4);shot('balls');key(4);key(1);key(4);shot('level');$('#sensor').checked=false;run(12);shot('missing');$('#sensor').checked=true}
-        if(id===11){run(480);shot('solution')}
+        if(id===6){$('#ble').checked=true;run(10);shot('mouse');$('#ble').checked=false}
+        if(id===7){key(4);shot('cube');key(4);key(1);key(4);shot('balls');key(4);key(1);key(4);shot('level');$('#sensor').checked=false;run(12);shot('missing');$('#sensor').checked=true}
+        if(id===10){
+          key(1);shot('answer');run(480);shot('solution');
+          key(4);key(4);shot('attempt');
+        }
+        if(id===5){
+          key(4);run(36);key(3);shot('snakePlay');key(4);shot('snakePause');
+          key(4);run(80);shot('snakeEnd');
+        }
         if(id===2){key(4);shot('racePause');key(4);run(350);shot('raceEnd')}
-        if(id===9){run(140);shot('wave')}
-        if(id===4){key(4);shot('pause')}
-        if(id===5){key(4);shot('place');key(4,22)}
+        if(id===8){
+          const box=canvas.getBoundingClientRect();
+          if(box.width<290 || Math.abs(box.width-2*box.height)>1)throw Error('Landscape display size');
+          key(3);shot('classicTitle');key(4);shot('classic');
+          key(4,22);key(4);key(2);key(4);shot('foundry');
+          press(0,true);press(1,true);run(6);press(0,false);press(1,false);run(5);
+          shot('map');key(4);run(115);shot('wave');
+          press(3,true);run(12);press(3,false);run(7);shot('passage');
+          key(0);shot('turn');
+        }
+        if(id===4){
+          key(2,18);key(1,40);key(3,18);key(1,40);key(0);key(1,38);
+          shot('stack');key(4);shot('pause');
+        }
         key(4,22);
         if(screenId!==-1) throw Error('Exit failed for '+id);
         key(1);
@@ -72,6 +118,6 @@ const path=require('node:path');
       for(const [name,png] of Object.entries(shots))
         fs.writeFileSync(path.join(process.argv[2],name+'.png'),Buffer.from(png,'base64'));
     }
-    console.log('Opened and exited 13 apps. Checked '+Object.keys(shots).length+' frames.');
+    console.log('Opened and exited 11 apps. Checked '+Object.keys(shots).length+' frames.');
   } finally {await browser.close()}
 })().catch(err=>{console.error(err);process.exitCode=1});

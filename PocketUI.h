@@ -61,28 +61,4 @@ inline void meter(int ox, int y, int value, int total) {
     display.fillRect(ox+2+i,y+(5-h)/2,2,h,SSD1306_WHITE);
   }
 }
-
-inline void score(int ox, int value, int best) {
-  // Dot and crown leave space for four digits per counter.
-  display.drawLine(ox+1,4,ox+3,2,SSD1306_WHITE);
-  display.drawLine(ox+3,2,ox+5,4,SSD1306_WHITE);
-  display.fillRect(ox+1,5,5,3,SSD1306_WHITE);
-  display.drawPixel(ox+3,9,SSD1306_WHITE);
-  text(ox+8,3,String(min(value,9999)));
-  for(int i=0; i<7; ++i) {
-    int h=(i==3 ? 7 : i==0 || i==6 ? 6 : 4);
-    display.drawLine(ox+32+i,9,ox+32+i,10-h,SSD1306_WHITE);
-  }
-  text(ox+40,3,String(min(best,9999)));
-}
-
-inline void dialog(int ox, const char* heading, int value, const char* action) {
-  display.fillRoundRect(ox+1,34,62,60,5,SSD1306_BLACK);
-  display.drawRoundRect(ox+2,35,60,58,5,SSD1306_WHITE);
-  display.fillRoundRect(ox+25,37,14,2,1,SSD1306_WHITE);
-  center(ox,43,heading);
-  center(ox,58,String(value));
-  center(ox,76,action);
-  focus(ox+7,72,50,15);
-}
 }
