@@ -233,5 +233,23 @@ int main() {
     assert(cameraX==64 && activeApp==app);
     display.setRotation(3);
   }
+  motion=true; cCol=0; calcX=targetCalcX=calcui::keyX(0); historyPos=-1;
+  btnJustPressed[2]=true; loopCalc(); btnJustPressed[2]=false;
+  assert(cCol==3 && calcX==calcui::keyX(0));
+  UiTrack track; uint32_t origin=0xfffffff0u;
+  assert(track.move(100,origin)==0);
+  float mid=track.move(100,origin+56); assert(mid>60 && mid<70);
+  assert(track.move(0,origin+56)==mid);
+  assert(track.move(0,origin+84)<mid && track.move(0,origin+196)==0);
+  motion=false; assert(track.move(80,0)==80);
+  motion=true; tick=10000;
+  assert(ui::ticker("ABCDEFGHIJK",6)=="ABCDEF");
+  tick+=1400;assert(ui::ticker("ABCDEFGHIJK",6)=="CDEFGH");
+  assert(ui::ticker("Network",6)=="Networ");
+  for(int step=0;step<7;++step){
+    tick+=28; updateAnimations();
+    assert(calcX>=calcui::keyX(0) && calcX<=calcui::keyX(3));
+  }
+  assert(calcX==targetCalcX);
   puts("Regression tests passed");
 }

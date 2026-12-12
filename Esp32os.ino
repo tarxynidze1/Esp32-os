@@ -102,7 +102,7 @@ uint32_t lastActivity = 0;
 bool haveStorage = false;
 byte mouseSpeed=1, theme=0;
 bool digital=false, info=false;
-float pageOffset=0, slide=0, clockSlide=0;
+float slide=0;
 uint32_t bootAt, toastAt;
 const char* toastText=nullptr;
 void notifyUser(const char* msg){ toastText=msg; toastAt=millis(); }
@@ -175,12 +175,16 @@ inline String digits(int n) {
   return n < 10 ? String("0") + String(n) : String(n);
 }
 
-inline String ticker(String s, int width) {
-  if ((int)s.length() <= width) return s;
-  s += "   ";
-  int start = (millis()/380) % s.length();
-  String shifted = s.substring(start) + s.substring(0,start);
-  return shifted.substring(0,width);
+inline String ticker(const String &s, int width) {
+  // Dwell on both ends. Never show a blank gap or splice the SSID.
+  if(int(s.length())<=width)return s;
+  static String previous;
+  static uint32_t began=0;
+  if(previous!=s){previous=s;began=millis();}
+  int span=int(s.length())-width;
+  int phase=(uint32_t(millis()-began)/350)%(span+6);
+  int start=motion?constrain(phase-2,0,span):0;
+  return s.substring(start,start+width);
 }
 
 inline void meter(int ox, int y, int value, int total) {
@@ -851,13 +855,31 @@ bool btnState[5]={false}, btnJustPressed[5]={false}, btnJustReleased[5]={false};
 unsigned long btnPressTime[5]={0}, bMs[5]={0};
 bool selLongFired = false, selLongTriggeredNow = false;
 
+// An OLED transfer can occupy the CPU for a whole tap. Latch falling
+// edges until the next poll. Releases still use the debounced GPIO level.
+#ifdef ARDUINO_ARCH_ESP32
+static portMUX_TYPE edgeLock=portMUX_INITIALIZER_UNLOCKED;
+static volatile uint32_t edges=0;
+void IRAM_ATTR latchButton(void *arg){
+  portENTER_CRITICAL_ISR(&edgeLock);
+  edges |= 1u << uintptr_t(arg);
+  portEXIT_CRITICAL_ISR(&edgeLock);
+}
+#endif
 void updateButtons() {
+  uint32_t taps=0;
+#ifdef ARDUINO_ARCH_ESP32
+  portENTER_CRITICAL(&edgeLock);
+  taps=edges;
+  edges=0;
+  portEXIT_CRITICAL(&edgeLock);
+#endif
   selLongTriggeredNow = false;
   for (byte i = 0; i < 5; i++) {
     btnJustPressed[i] = false; btnJustReleased[i] = false;
-    bool raw = (digitalRead(PINS[i]) == LOW);
+    bool raw = (digitalRead(PINS[i]) == LOW) || (taps & (1u<<i));
     if (raw != btnState[i]) {
-      if (millis() - bMs[i] > 30) {
+      if (uint32_t(millis()-bMs[i]) >= 16) {
         btnState[i] = raw; bMs[i] = millis();
         if (raw) { btnJustPressed[i] = true; btnPressTime[i] = millis(); if (i == 4) selLongFired = false; }
         else { btnJustReleased[i] = true; }
@@ -898,31 +920,43 @@ void updateClock() {
 float cameraX = 0, targetCameraX = 0;
 float calcX = 3, calcY = 36, targetCalcX = 3, targetCalcY = 36, vkX = 5, vkY = 40, targetVkX = 5, targetVkY = 40;
 
-float ease(float curr, float target, float spd) {
-  if (!motion) return target;
-  float diff = target - curr;
-  if (abs(diff) < 0.55) return target;
-  return curr + diff * spd;
-}
-
+// A track is retargeted from the last displayed position, even on reversal.
+struct UiTrack {
+  float start=0, end=0, value=0;
+  uint32_t since=0;
+  void reset(float x){ start=end=value=x; }
+  float move(float x,uint32_t now,uint16_t duration=140){
+    if(!motion){reset(x);return x;}
+    if(x!=end){start=value;end=x;since=now;}
+    if(value==end)return end;
+    uint32_t elapsed=now-since;
+    if(elapsed>=duration)return value=end;
+    float left=1.f-float(elapsed)/duration;
+    return value=end+(start-end)*left*left;
+  }
+  void follow(float &out,float goal,uint32_t now,uint16_t duration=140){
+    if(out!=value)reset(out);
+    out=move(goal,now,duration);
+  }
+  int pixel(int goal){return int(lroundf(move(goal,millis())));}
+};
+UiTrack listRow,gridX,gridY,settingsY,historyY,networkY,confirmX,fieldX;
 void updateAnimations() {
-  static uint32_t previous=0;
+  static UiTrack orbitShift,camera,note,action,answer,sensor,
+                 keyX,keyY,noteX,noteY,passX,passY;
   uint32_t now=millis();
-  float dt=min(uint32_t(100),now-previous)/32.f;
-  previous=now;
-  float alpha=motion ? 1-powf(0.43f,dt) : 1;
-  slide=ease(slide,0,alpha);
-  clockSlide=ease(clockSlide,0,alpha);
-  pageOffset=ease(pageOffset,0,alpha);
-  cameraX=ease(cameraX,targetCameraX,alpha);
-  nSelAnimY=ease(nSelAnimY,nSel*17,alpha);
-  nActAnimY=ease(nActAnimY,nActSel*17,alpha);
-  mgSelAnimY=ease(mgSelAnimY,mgSel*19,alpha);
-  adxlSelAnimY=ease(adxlSelAnimY,adxlSel*23,alpha);
-  calcX = ease(calcX, targetCalcX, alpha); calcY = ease(calcY, targetCalcY, alpha);
-  kbdAnimX=ease(kbdAnimX,nKbdX*12,alpha);
-  kbdAnimY=ease(kbdAnimY,nKbdY*11,alpha);
-  vkX = ease(vkX, targetVkX, alpha); vkY = ease(vkY, targetVkY, alpha);
+  orbitShift.follow(slide,0,now);
+  camera.follow(cameraX,targetCameraX,now,168);
+  note.follow(nSelAnimY,nSel*17,now);
+  action.follow(nActAnimY,nActSel*17,now);
+  answer.follow(mgSelAnimY,mgSel*19,now);
+  sensor.follow(adxlSelAnimY,adxlSel*23,now);
+  keyX.follow(calcX,targetCalcX,now);
+  keyY.follow(calcY,targetCalcY,now);
+  noteX.follow(kbdAnimX,nKbdX*12,now);
+  noteY.follow(kbdAnimY,nKbdY*11,now);
+  passX.follow(vkX,targetVkX,now);
+  passY.follow(vkY,targetVkY,now);
 }
 
 void printRight(const String& text, int x, int y) { int16_t x1, y1; uint16_t w, h; display.getTextBounds(text, 0, 0, &x1, &y1, &w, &h); display.setCursor(x - w, y); display.print(text); }
@@ -1104,7 +1138,7 @@ void tetrisInit(){
 void tMerge(){
   uint16_t p=TET[tTy][tRot];
   for(int i=0;i<4;i++)for(int j=0;j<4;j++){
-    if(!(p&(0x8000>>(i*4+j))) || tY+i<0)continue;
+    if(!(p&(0x8000>>(i*4+j))) || unsigned(tY+i)>=20 || unsigned(tX+j)>=10)continue;
     int r=tY+i;
     uint16_t mask=1u<<(tX+j);
     tBrd[r]|=mask;
@@ -1126,7 +1160,7 @@ void tMerge(){
   tSpawn();
 }
 
-SnakePt snk[100]; int snkLen = 3; int8_t snkDX = 0, snkDY = -1; int8_t snkFX = 5, snkFY = 5; bool snkDead = false; unsigned long snkTk = 0; int snkScore = 0;
+SnakePt snakeTail, snk[100]; int snkLen = 3; int8_t snkDX = 0, snkDY = -1; int8_t snkFX = 5, snkFY = 5; bool snkDead = false; unsigned long snkTk = 0; int snkScore = 0;
 void sSpawnFood() {
   // At least 199 cells are free, even at the maximum length.
   const int start=random(13*23);
@@ -1150,6 +1184,7 @@ void snakeInit(){
   snakeReady=true;
   snkScore=0;
   snkDX=0;snkDY=-1;
+  snakeTail=snk[snkLen-1];
   snkFX=7;snkFY=9;
   foodAt=snkTk=millis();
 }
@@ -1330,7 +1365,6 @@ inline void sky(int heading,int horizon){
 
 inline void title(){
   display.clearDisplay();
-  display.invertDisplay(false);
   sky(26,30);
   display.fillRoundRect(27,1,74,29,5,SSD1306_BLACK);
   const byte type[4][9]={
@@ -1342,7 +1376,9 @@ inline void title(){
   for(int i=0;i<4;i++)calcui::stamp(33+16*i,6,type[i],7,9,2);
   display.drawLine(31,27,96,27,SSD1306_WHITE);
   ui::tab(32,35,foundry?"FOUNDRY":"CLASSIC");
-  ui::action(32,46,"Start",orbit::Play);
+  static UiTrack mapChoice;
+  display.fillRect(53+mapChoice.pixel(foundry?12:0),44,10,1,WHITE);
+  ui::action(32,47,"Start",orbit::Play);
   for(int i=0;i<3;i++){
     display.drawLine(i*12,63,22+i*3,34,WHITE);
     display.drawLine(127-i*12,63,105-i*3,34,WHITE);
@@ -1408,8 +1444,8 @@ inline void hud(int health,int ammo,int wave){
   static const byte heart[]={0x6c,0xfe,0xfe,0xfe,0x7c,0x38,0x10};
   display.drawBitmap(1,57,heart,7,7,SSD1306_WHITE);
   arcade::number(33,56,health,true);
-  for(int i=0;i<3;i++)display.fillRect(45+i*3,58,2,6,WHITE);
-  arcade::number(85,56,min(ammo,9999),true);
+  for(int i=0;i<3;i++)display.fillRect(44+i*3,57,2,6,WHITE);
+  arcade::number(83,56,min(ammo,9999),true);
   int value=min(wave,9999);
   ui::text(value<10?112:value<100?104:value<1000?96:88,57,"W");
   arcade::number(127,56,value,true);
@@ -1692,21 +1728,19 @@ void launcher(int ox,int style){
   if(stopRunning||counting)display.drawCircle(ox+36,5,3,WHITE);
   if(isBleConnected)orbit::symbol(ox+40,0,orbit::Bluetooth);
   if(WiFi.status()==WL_CONNECTED)ui::signal(ox+52,1,signalLevel(WiFi.RSSI()));
-  ox+=int(pageOffset);
   int count=pageSize[menuPage],row=menuRow[menuPage],id=pages[menuPage][row];
   if(style==0){
     for(int i=0;i<count;i++){
       orbit::icon(ox+4,15+16*i,pages[menuPage][i]);
       ui::text(ox+21,18+16*i,APP_NAMES[pages[menuPage][i]]);
     }
-    ui::focus(ox+1,13+16*row-int(slide),62,16);
+    ui::focus(ox+1,13+listRow.pixel(16*row),62,16);
   }else if(style==1){
     for(int i=0;i<count;i++){
       int x=ox+4+32*(i%2),y=14+31*(i/2);
-      if(i==row)y+=int(slide/4);
       orbit::hero(x,y,pages[menuPage][i]);
-      if(i==row)ui::focus(x-3,y-3,30,30);
     }
+    ui::focus(ox+1+gridX.pixel(32*(row%2)),11+gridY.pixel(31*(row/2)),30,30);
   }else{
     for(int d=-1;d<=1;d+=2){
       int item=pages[menuPage][(row+d+count)%count],y=(d<0?17:92)+int(slide/2);
@@ -1747,8 +1781,8 @@ void drawMenu(int ox) {
       if(i==3)orbit::symbol(ox+51,y-2,orbit::Retry);
       else if(i==5)orbit::symbol(ox+51,y-2,orbit::Play);
       else ui::toggle(ox+48,y-1,states[i]);
-      if(settingRow==i)ui::focus(ox+1,y-4,62,15);
     }
+    ui::focus(ox+1,17+settingsY.pixel(settingRow*16),62,15);
     ui::back(ox);
     return;
   }
@@ -1770,14 +1804,14 @@ void drawTime(int ox) {
     dial(ox,41,left/60,left%60);
     ui::meter(ox,68,left,minutesSet*60);
     ui::action(ox,83,counting?"Pause":left?"Start":"Reset",counting?orbit::Pause:left?orbit::Play:orbit::Retry);
-    if(!counting)ui::center(ox,110,"+/- min");
+    ui::center(ox,110,counting?"Running":left?"+/- min":"Time up");
     return;
   }
   if(!clockPage && digital){
     ui::tab(ox,3,"CLOCK");
     orbit::pair(ox,20,hr); orbit::pair(ox,61,mn);
     ui::meter(ox,104,sc,59);
-    ui::center(ox,117,ui::digits(sc)+" SEC");
+    ui::center(ox,117,ui::digits(sc)+(wifiTimeSynced?" NTP":" SEC"));
     return;
   }
   if (clockPage==1) {
@@ -1795,7 +1829,7 @@ void drawTime(int ox) {
     ui::tab(ox,3,"SET");
     ui::center(ox,22,editPart==0 ? "Hours" : "Minutes");
     dial(ox,43,editHr,editMn);
-    ui::focus(ox+(editPart?34:0),39,30,28);
+    ui::focus(ox+fieldX.pixel(editPart?34:0),39,30,28);
     ui::center(ox,76,"Up / Down");
     ui::action(ox,96,editPart?"Save":"Next",editPart?orbit::Check:orbit::Play);
     return;
@@ -1841,8 +1875,8 @@ void drawCalc(int ox) {
       calcui::expression(ox+61,y+3,history[index].expression,15);
       if(strlen(history[index].result)<=7)calcui::legend(ox+1,y+9,'=');
       calcui::readout(ox+61,y+20,history[index].result,false);
-      if(index==historyPos)ui::focus(ox,y,64,24);
     }
+    ui::focus(ox,18+(3-count)*12+historyY.pixel((first+count-1-historyPos)*26),64,24);
     ui::action(ox,98,"Use",orbit::Check);
     ui::back(ox);
     return;
@@ -1882,12 +1916,15 @@ void drawRacer(int ox) {
   else for(const auto &car:rObs){
     if(car.y>=0)arcade::traffic(ox,car.x,car.y);
   }
-  int x=ox+int(rX)+5;
+  int x=ox+int(lroundf(rX))+5;
   display.fillRect(x-9,107,18,17,BLACK);
   display.drawBitmap(x-8,108,arcade::coupe,16,15,WHITE);
   if(!startingRace && !paused && !rGameOver){
     for(int d:{-1,1}){
-      if(btnState[1])display.fillRect(x-2+d*5,116,4,1,WHITE);
+      if(btnState[1]){
+        display.fillRect(x-2+d*5,115,4,3,BLACK);
+        display.fillRect(x-1+d*5,116,3,1,WHITE);
+      }
       if(btnState[0])display.drawLine(x+d*5,124,x+d*6,127,WHITE);
     }
   }
@@ -1898,7 +1935,7 @@ inline void confirm(int ox,const String& prompt,int symbol,bool yes){
   orbit::symbol(ox+27,35,symbol);
   ui::center(ox,56,prompt);
   ui::text(ox+10,87,"No");ui::text(ox+39,87,"Yes");
-  ui::focus(ox+(yes?33:1),82,30,17);
+  ui::focus(ox+1+confirmX.pixel(yes?32:0),82,30,17);
 }
 inline void keyboard(int ox,bool password){
   int pitch=password?18:12, step=password?19:11;
@@ -1950,12 +1987,12 @@ void drawWifi(int ox) {
     int first=(wSel/4)*4;
     for (int i=first; i<min(first+4,wCt); ++i) {
       int y=17+(i-first)*17;
-      String name=wNet[i].ssid;
+      const String &name=wNet[i].ssid;
       if(wNet[i].locked)orbit::symbol(ox,y+3,orbit::Lock);
       ui::text(ox+11,y+4,i==wSel ? ui::ticker(name,6) : name.substring(0,6));
       ui::signal(ox+49,y+4,signalLevel(wNet[i].rssi));
-      if (i==wSel) ui::focus(ox,y,64,16);
     }
+    if(wCt)ui::focus(ox,17+networkY.pixel((wSel-first)*17),64,16);
     orbit::symbol(ox+1,86,orbit::Retry);
     ui::text(ox+14,88,"Scan");
     if (wCt>4) printRight(String(first/4+1)+"/"+String((wCt+3)/4),ox+62,88);
@@ -1967,10 +2004,10 @@ void drawWifi(int ox) {
   } else if(wSt==W_KEYBOARD) {
     ui::text(ox+2,2,String("P")+String(vkPage+1));
     printRight(String((int)strlen(wPwd))+"/63",ox+60,2);
-    String visible;
-    for (size_t i=0;i<strlen(wPwd) && i<8;++i) visible+='*';
-    if ((millis()/350)%2==0) visible+='_';
-    ui::center(ox,15,visible);
+    int dots=min(8,int(strlen(wPwd)));
+    int left=ox+30-3*dots;
+    for(int i=0;i<dots;i++)display.fillCircle(left+6*i,19,1,WHITE);
+    if(!motion || (millis()/350)%2==0)display.fillRect(left+6*dots,16,1,7,WHITE);
     ui::keyboard(ox,true);
   } else if (wSt==W_CONNECTING) {
     ui::title(ox,"WI-FI");
@@ -1993,7 +2030,8 @@ void drawWifi(int ox) {
   } else if (wSt==W_FAILED) {
     ui::title(ox,"OFFLINE");
     orbit::hero(ox+20,29,M_WIFI);
-    ui::center(ox,66,wifiError);
+    ui::center(ox,63,wifiError);
+    if(wCt && wSel<wCt)ui::center(ox,78,ui::ticker(wNet[wSel].ssid,10));
     ui::action(ox,98,"Retry",orbit::Retry);
   }
 }
@@ -2041,13 +2079,14 @@ void drawTetris(int ox) {
   uint32_t age=uint32_t(millis())-tFlash;
   if(motion && age<210 && tRows){
     for(int r=0;r<20;r++)if(tRows&(1u<<r)){
-      int pad=int(30*age*age/44100);
+      int pad=30-int(30*(210-age)*(210-age)/44100);
       display.fillRect(ox+2+pad,26+r*5,60-pad*2,4,WHITE);
     }
   }
   if(tDead||paused)arcade::panel(ox,M_TETRIS,tSc,paused);
 }
 
+int snakePeriod(){return max(72,230-snkScore*5);}
 void drawSnake(int ox) {
   arcade::score(ox,arcade::FRUIT,snkScore,hiSnake);
   uint32_t now=paused?snakePausedAt:uint32_t(millis());
@@ -2058,11 +2097,11 @@ void drawSnake(int ox) {
   }
   display.drawRoundRect(ox,18,64,110,3,WHITE);
   int fx=ox+1+snkFX*4, fy=17+snkFY*4;
-  if(motion && (now%1000)<230)--fy;
+  if(motion && (now%1000)<230 && !snakeReady)--fy;
   display.drawBitmap(fx,fy,arcade::apple,6,7,WHITE);
 
-  // The head eases along the current segment. Body corners stay on the grid.
-  int travel=max(72,200-snkScore*5);
+  // Move both ends on the same clock, keeping turns on the grid.
+  int travel=snakePeriod();
   int offset=motion && !snakeReady && !snkDead && snkLen>1 ?
     max(0,4-(4*int(min(uint32_t(now-snkTk),uint32_t(travel)))+travel/2)/travel) : 0;
   int hx=ox+2+snk[0].x*4+offset*(snk[1].x-snk[0].x);
@@ -2070,6 +2109,10 @@ void drawSnake(int ox) {
   int px=hx,py=hy;
   for(int i=1;i<snkLen;i++){
     int x=ox+2+snk[i].x*4,y=20+snk[i].y*4;
+    if(i==snkLen-1 && snkLen>2){
+      x+=offset*(snakeTail.x-snk[i].x);
+      y+=offset*(snakeTail.y-snk[i].y);
+    }
     int thickness=i==snkLen-1?2:3;
     display.fillRect(min(x,px),min(y,py),abs(x-px)+thickness,abs(y-py)+thickness,WHITE);
     px=x;py=y;
@@ -2108,8 +2151,8 @@ void drawBLE(int ox) {
     ui::center(ox,92,sensorReady ? "Tilt: ON" : "No sensor");
   } else ui::center(ox,92,"Trxn MOUSE");
   const char* speeds[]={"Fine","Normal","Fast"};
-  ui::text(ox+1,113,String("< ")+speeds[mouseSpeed]);
-  for(int i=0;i<3;i++)display.fillRect(ox+50+i*4,120-(i<=mouseSpeed?3+i*2:1),3,i<=mouseSpeed?3+i*2:1,WHITE);
+  ui::text(ox+2,113,String("<")+speeds[mouseSpeed]);
+  for(int i=0;i<3;i++)display.fillRect(ox+51+i*4,120-(i<=mouseSpeed?3+i*2:1),3,i<=mouseSpeed?3+i*2:1,WHITE);
 }
 
 int levelZeroX=0,levelZeroY=0;
@@ -2141,14 +2184,19 @@ void drawADXL(int ox) {
       display.drawLine(ox+31,55+d*10,ox+31,55+d*28,WHITE);
     }
     float norm=max(256.0f,hypotf(levelX,levelY));
-    display.fillCircle(ox+31+round(levelX*24/norm),55+round(levelY*24/norm),4,WHITE);
+    int bx=ox+31+round(levelX*24/norm),by=55+round(levelY*24/norm);
+    display.fillCircle(bx,by,5,BLACK);
+    display.fillCircle(bx,by,4,WHITE);
+    display.drawPixel(bx-1,by-1,BLACK);
     ui::center(ox,96,String("X ")+String((int)round(atan2f(levelX,hypotf(levelY,adxlZ))*180/PI))+" deg");
     ui::center(ox,111,String("Y ")+String((int)round(atan2f(levelY,hypotf(levelX,adxlZ))*180/PI))+" deg");
   }
   else if (adxlSt == ADXL_CUBE) {
-    display.setCursor(ox+2, 2); display.print(F("X:")); display.print(adxlX);
-    display.setCursor(ox+2, 12); display.print(F("Y:")); display.print(adxlY);
-    display.setCursor(ox+2, 22); display.print(F("Z:")); display.print(adxlZ);
+    const int axes[]={adxlX,adxlY,adxlZ};
+    for(int i=0;i<3;i++){
+      ui::text(ox+6,3+i*11,String(char('X'+i)));
+      printRight(String(axes[i]),ox+58,3+i*11);
+    }
     int cx = ox + 32, cy = 74;
     static float smoothPitch = 0, smoothRoll = 0;
     float targetPitch = 0.38f+atan2(adxlY, sqrt((float)adxlX*adxlX + (float)adxlZ*adxlZ)) * 1.8;
@@ -2199,7 +2247,6 @@ void drawNotes(int ox) {
       else {
         display.drawRoundRect(ox+3,y-1,9,9,2,WHITE);
         if (notes[i].isTicked) {
-          display.drawLine(ox+14,y+3,ox+13+min(8,int(strlen(notes[i].title)))*6,y+3,WHITE);
           display.drawLine(ox+5,y+3,ox+7,y+5,WHITE);
           display.drawLine(ox+7,y+5,ox+10,y+1,WHITE);
         }
@@ -2248,7 +2295,7 @@ void drawNotes(int ox) {
     printRight(String(length)+(nSt==N_EDIT_TITLE ? "/11" : "/31"),ox+63,1);
     display.drawLine(ox+2,11,ox+61,11,WHITE);
     String txt=nKbdBuf;
-    if ((millis()/350)%2==0) txt+='_';
+    if (!motion || (millis()/350)%2==0) txt+='_';
     int start=length>=20 ? (length/10-1)*10 : 0;
     ui::text(ox+2,15,txt.substring(start,start+10));
     if ((int)txt.length()>start+10) ui::text(ox+2,25,txt.substring(start+10));
@@ -2266,8 +2313,7 @@ void drawMath(int ox) {
     arcade::equation(ox,33,mgOpStr);
     for(int i=0;i<4;i++){
       int y=53+i*19;
-      if(i==mgSel)orbit::symbol(ox+5,y-1,orbit::Play);
-      else ui::text(ox+7,y,String(char('A'+i)));
+      ui::text(ox+7,y,String(char('A'+i)));
       arcade::number(ox+57,y,mgOpts[i],true);
     }
     ui::focus(ox+1,49+int(mgSelAnimY),62,16);
@@ -2478,18 +2524,21 @@ void loopMenu() {
     }
     return;
   }
-  if(bp(2)||bp(3)){menuPage^=1;pageOffset=bp(3)?42:-42;slide=0;}
+  if(bp(2)||bp(3)){
+    menuPage^=1;slide=0;
+    int row=menuRow[menuPage];
+    listRow.reset(16*row);
+    gridX.reset(32*(row%2));gridY.reset(31*(row/2));
+  }
   byte &row=menuRow[menuPage];
   int dir=bp(1)-bp(0),count=pageSize[menuPage];
   if(dir){
-    bool wrap=(row==0 && dir<0) || (row==count-1 && dir>0);
     row=(row+count+dir)%count;
-    slide=(wrap && layout==0)?0:dir*(layout==0?16:10);
+    if(layout==2)slide=constrain(slide+dir*10,-12.f,12.f);
   }
   mSel = pages[menuPage][row];
   if(bp(4)) {
     activeApp = (AppMode)mSel;
-    if(cameraX>0)cameraX=0;
     targetCameraX = 64;
     paused = false;
     if (activeApp==M_TIME) clockPage = counting ? 3 : stopRunning ? 1 : 0;
@@ -2533,9 +2582,8 @@ void loopTime() {
     if(up||down)repeated=millis();
   }
   if (bp(2) || bp(3)) {
-    clockSlide=bp(2)?-16:16;
     clockPage=(clockPage+(bp(2)?3:1))%4;
-    editPart=0; editHr=hr; editMn=mn;
+    fieldX.reset(0);editPart=0; editHr=hr; editMn=mn;
   } else if(clockPage==3){
     if(!counting && (up||down)){
       minutesSet=constrain(minutesSet+up-down,1,99);
@@ -2590,9 +2638,7 @@ void loopCalc() {
   if(bp(4)) cKey(CALC_KEYS[cRow+!cEng][cCol]);
   targetCalcX=calcui::keyX(cCol);
   targetCalcY=calcui::keyY(cRow,cEng);
-  // A wrap or layout switch shouldn't flash every intermediate key.
-  if(abs(targetCalcX-calcX)>calcui::pitch*2)calcX=targetCalcX;
-  if(abs(targetCalcY-calcY)>calcui::pitch*2)calcY=targetCalcY;
+
 }
 
 void loopRacer() {
@@ -2629,7 +2675,7 @@ void updateRacer() {
       ++rScore;
     }
     int y=arcade::trafficY(car.y);
-    int dx=arcade::trafficX(car.x,y)-(int(rX)+5);
+    int dx=arcade::trafficX(car.x,y)-(int(lroundf(rX))+5);
     // Count contact on the bodywork, allowing a one-pixel near miss.
     if(y+9>108 && y<123 && abs(dx)<13){
       rGameOver=true;
@@ -2641,6 +2687,7 @@ void updateRacer() {
 
 void loopWifi() {
   if (wSt == W_START_SCAN) {
+    wCt=0; networkY.reset(0);
     wifiError="Scan error";
     int status = WiFi.scanNetworks(true);
     wSt = status == WIFI_SCAN_FAILED ? W_FAILED : W_SCANNING;
@@ -2765,7 +2812,7 @@ void loopSnake() {
     }
   }
 
-  int speed = max(72, 230 - snkScore * 5);
+  int speed=snakePeriod();
 
   if(millis() - snkTk > speed) {
     snkTk = millis();
@@ -2776,6 +2823,7 @@ void loopSnake() {
     bool growing = eating && snkLen < 100;
     for(int i=0; i<snkLen - (growing ? 0 : 1); i++) if(snk[i].x == nx && snk[i].y == ny) { snkDead = true; saveScore(12, hiSnake, snkScore); return; }
 
+    snakeTail=snk[snkLen-1];
     if (growing) snkLen++;
     for(int i = snkLen-1; i > 0; i--) snk[i] = snk[i-1];
     snk[0].x = nx; snk[0].y = ny;
@@ -2819,8 +2867,14 @@ void loopBLE() {
   }
   moveX = constrain(moveX, -127, 127); moveY = constrain(moveY, -127, 127);
 
-  if (!calibrate && btnState[0]) wheel = 1;
-  if (!calibrate && btnState[1]) wheel = -1;
+  static int lastScroll=0;
+  static uint32_t nextScroll=0;
+  int scroll=btnState[0]-btnState[1];
+  if(scroll && (scroll!=lastScroll || int32_t(millis()-nextScroll)>=0)){
+    wheel=scroll;
+    nextScroll=millis()+(scroll==lastScroll?92:320);
+  }
+  lastScroll=scroll;
 
   uint8_t currentButtons = 0;
   if (btnState[4] && !selLongFired) currentButtons |= 1;
@@ -3001,7 +3055,7 @@ void loopNotes() {
       if (nActSel == 0) { strcpy(nKbdBuf, draft.text); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TEXT; }
       else if (nActSel == 1) { strcpy(nKbdBuf, draft.title); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TITLE; }
       else if (nActSel == 2) { nSt = N_LOOK; }
-      else if (nActSel == 3) { nActSel = 0; nSt = N_DEL; }
+      else if (nActSel == 3) { nActSel = 0; confirmX.reset(0); nSt = N_DEL; }
       else if (nActSel == 4) { notes[nSel].isTicked = !notes[nSel].isTicked; nSt = N_LIST; saveNotes(); }
     }
   }
@@ -3068,6 +3122,52 @@ void loopMath() {
   } else if (mgSt == MG_OVER || mgSt == MG_WIN) { if (bp(4)) { mgSt = MG_PLAY; mgLevel = 1; mathGenerate(); } }
 }
 
+// A portrait scanline occupies one bit in each of eight SSD1306 pages.
+// Keep the composed frame on reversal, including the previous theme.
+byte sent[1024];
+bool firstFrame=true, pageMoving=false;
+int pageIdentity(){
+  if(!targetCameraX)return info?3:settingsOpen?2:menuPage;
+  switch(activeApp){
+    case M_TIME:return 10+clockPage;
+    case M_NOTES:return 20+nSt;
+    case M_ADXL:return 40+adxlSt;
+    case M_WIFI:return 60+wSt;
+    case M_CALC:return 80+(historyPos>=0);
+    default:return 100+int(activeApp);
+  }
+}
+void composePage(bool landscape){
+  static byte previous[1024];
+  static int last=-1;
+  static uint32_t began=0;
+  static bool reverse=false;
+  int id=pageIdentity();
+  if(firstFrame || !motion || landscape || cameraX!=targetCameraX){
+    pageMoving=false;
+  }else if(last!=id){
+    memcpy(previous,sent,sizeof(previous));
+    began=millis();reverse=id<last;pageMoving=true;
+  }
+  last=id;
+  if(!pageMoving)return;
+  uint32_t elapsed=uint32_t(millis())-began;
+  if(elapsed>=168){pageMoving=false;return;}
+  if(!elapsed){memcpy(display_buf,previous,sizeof(previous));return;}
+  unsigned left=168-elapsed;
+  unsigned remaining=1+63*left*left/(168*168);
+  for(int y=0;y<128;y++){
+    uint64_t oldLine=0,newLine=0;
+    for(int i=7;i>=0;i--){
+      oldLine=(oldLine<<8)|previous[y+128*i];
+      newLine=(newLine<<8)|display_buf[y+128*i];
+    }
+    uint64_t line=reverse ? (oldLine>>(64-remaining))|(newLine<<remaining)
+                          : (oldLine<<(64-remaining))|(newLine>>remaining);
+    for(int i=0;i<8;i++,line>>=8)display_buf[y+i*128]=byte(line);
+  }
+}
+
 unsigned long lastRender = 0;
 
 void setup() {
@@ -3080,6 +3180,10 @@ void setup() {
   Wire.setClock(400000);
 
   for (byte i=0; i<5; i++) pinMode(PINS[i], INPUT_PULLUP);
+#ifdef ARDUINO_ARCH_ESP32
+  for(uintptr_t i=0;i<5;i++)
+    attachInterruptArg(PINS[i],latchButton,reinterpret_cast<void*>(i),FALLING);
+#endif
   if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C, true, false)) {
     Serial.println("OLED init failed");
     while (true) delay(1000);
@@ -3106,6 +3210,24 @@ void loop() {
   }
   if(isWifiApStarted) server.handleClient();
   updateButtons();
+  // Only repeat directional navigation. Never repeat OK or game actions.
+  static uint32_t repeatAt[4];
+  bool repeatNav=!targetCameraX || activeApp==M_CALC ||
+    (activeApp==M_WIFI && (wSt==W_LIST || wSt==W_KEYBOARD)) ||
+    (activeApp==M_NOTES && nSt!=N_DEL);
+  uint32_t now=millis();
+  for(byte i=0;i<4;i++){
+    bool horizontal=i>=2 && (!targetCameraX ||
+      (activeApp==M_NOTES && nSt!=N_EDIT_TITLE && nSt!=N_EDIT_TEXT) ||
+      (activeApp==M_WIFI && wSt==W_LIST));
+    if(btnJustPressed[i] || !repeatNav || horizontal)repeatAt[i]=now+360;
+    else if(btnState[i] && int32_t(now-repeatAt[i])>=0){
+      btnJustPressed[i]=true;
+      repeatAt[i]=now+126;
+    }
+  }
+  for(byte i=0;i<4;i+=2)
+    if(btnState[i] && btnState[i+1])btnJustPressed[i]=btnJustPressed[i+1]=false;
   for (byte i=0; i<5; ++i) if (btnState[i]) lastActivity=millis();
   static bool dimmed=false;
   bool idle=autoDim && targetCameraX==0 && (uint32_t)millis()-lastActivity>=60000;
@@ -3119,7 +3241,7 @@ void loop() {
     display.invertDisplay(false);
     if (targetCameraX == 0) {
       info=false; settingsOpen = !settingsOpen;
-      settingRow = 0;
+      settingRow = 0; settingsY.reset(0);
     }
     else if (targetCameraX > 0) {
        if (activeApp == M_BLE && isBleConnected && input != nullptr) {
@@ -3159,7 +3281,7 @@ void loop() {
   }
 
   // Budget 23+ ms per SSD1306 transfer at 400 kHz. Leave time for input.
-  bool resting=!targetCameraX && !cameraX && !slide && !pageOffset &&
+  bool resting=!targetCameraX && !cameraX && !slide && !pageMoving &&
                !toastText && !settingsOpen && uint32_t(millis()-bootAt)>800 &&
                uint32_t(millis()-lastActivity)>500;
   if (millis() - lastRender >= (idle?200:resting?100:28)) {
@@ -3170,22 +3292,22 @@ void loop() {
       if (activeApp == M_ADXL && adxlSt == ADXL_BALLS) updateBalls();
     }
 
-    bool isDoomFull = (activeApp == M_DOOM && cameraX == 64);
+    bool isDoomFull = (activeApp == M_DOOM && targetCameraX && cameraX == 64);
 
     if (!isDoomFull) display.clearDisplay();
 
     if (cameraX < 64.0) drawMenu(-(int)cameraX);
 
-    if (cameraX > 1.0) {
+    if (cameraX > 0.0) {
       int aOx = 64 - (int)cameraX;
       switch (activeApp) {
-        case M_TIME: drawTime(aOx+int(clockSlide)); break; case M_CALC: drawCalc(aOx); break; case M_RACER: drawRacer(aOx); break;
+        case M_TIME: drawTime(aOx); break; case M_CALC: drawCalc(aOx); break; case M_RACER: drawRacer(aOx); break;
         case M_WIFI: drawWifi(aOx); break; case M_TETRIS: drawTetris(aOx); break;
         case M_SNAKE: drawSnake(aOx); break; case M_BLE: drawBLE(aOx); break;
         case M_ADXL: drawADXL(aOx); break;
         case M_NOTES: drawNotes(aOx); break; case M_MATH: drawMath(aOx); break;
         case M_DOOM:
-          if (aOx == 0) {
+          if (isDoomFull) {
             if (!doomRunning) {
               display.setRotation(0);
               arena::choosing=true;
@@ -3235,6 +3357,11 @@ void loop() {
     if(theme && !isDoomFull){
       for(int i=0;i<1024;i++)display_buf[i]^=255;
     }
-    display.display();
+    composePage(isDoomFull);
+    if(firstFrame || memcmp(sent,display_buf,sizeof(sent))){
+      display.display();
+      memcpy(sent,display_buf,sizeof(sent));
+      firstFrame=false;
+    }
   }
 }
