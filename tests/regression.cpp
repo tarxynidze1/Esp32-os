@@ -121,11 +121,39 @@ int main() {
   assert(rX>27);
   tetrisInit();
   byte expected=tNext; tSpawn(); assert(tTy==expected);
+  theme=1;digital=true;mouseSpeed=2;savePreferences();
+  theme=0; digital=false; mouseSpeed=0;loadPreferences();
+  assert(theme==1 && digital && mouseSpeed==2);
+  assert(!strcmp(notes[0].title,"xxxxxxxxxxx"));
+  clockPage=3;remainingMs=60000;tick=UINT32_MAX-399;
+  btnJustReleased[4]=true;loopTime();tick+=800;loopTime();
+  assert(!counting && remainingMs==59200);
+  tick+=1000;loopTime();btnJustReleased[4]=false;
+  tick+=59201;loop();assert(!counting && remainingMs==0);
+  keys("C7*8=");
+  assert(!strcmp(history[0].expression,"7*8") && !strcmp(history[0].result,"56"));
+  keys("C1/0="); assert(!strcmp(history[0].result,"56"));
+  tetrisInit(); tTy=0;tX=3;tY=18;tRot=0;tBrd[19]=0x387;
+  tMerge();assert(tRows==(1u<<19) && tSc==10 && !tBrd[19]);
+  blocksInit();for(int i=0;i<8;i++)grid[i][3]=grid[4][i]=1;
+  bCheckLines();assert(bRows==16 && bCols==8 && bScore==250);
+  jump::reset(); jump::x=0;btnState[2]=true;tick+=32;jump::step();
+  assert(jump::x>60 && jump::x<64);btnState[2]=false;
+  jump::y=139;jump::vy=1;jump::climb=340;tick+=32;jump::step();
+  int stored=0;EEPROM.get(324,stored);assert(jump::lost && stored==34);
+  Wire.count=6;btnState[0]=btnState[1]=true;tick+=32;loopBLE();
+  assert(zeroX==256 && zeroY==256 && !mouse.report[3]);
+  btnState[0]=btnState[1]=false;
+  tick+=32;loopBLE();assert(!mouse.report[1]&&!mouse.report[2]);
+  mathInit();mgSel=0;mgOpts[0]=mgAns;btnJustReleased[4]=true;
+  loopMath(); assert(correct==1 && attempts==1 && mgLevel==2);
+  btnJustReleased[4]=false;tick+=15000;loopMath();
+  assert(mgSt==MG_OVER && attempts==2);
   // Exercise transitions and rendering for the apps without a live BLE stack.
   for (int app=0; app<NUM_APPS; ++app) {
     if (app==M_BLE) continue; // No real BLE stack on the host.
     cameraX=targetCameraX=0;
-    for (byte group=0; group<2; ++group) for (byte row=0; row<6; ++row)
+    for (byte group=0; group<2; ++group) for (byte row=0; row<6+group; ++row)
       if (pages[group][row]==app) {menuPage=group; menuRow[group]=row;}
     btnJustReleased[4]=true; loopMenu();
     btnJustReleased[4]=false;

@@ -8,8 +8,9 @@ void initBoard(int h,int m,int s){
   setup();
   hr=h; mn=m; sc=s;
 }
-int frame(int elapsed,int buttons,int ax,int ay,int connected){
+int frame(int elapsed,int buttons,int ax,int ay,int connected,int sensor){
   tick+=elapsed;
+  Wire.count=sensor?6:0;
   gpioPressed=0;
   for(int i=0;i<5;i++) if(buttons & (1<<i)) gpioPressed|=1u<<PINS[i];
   int16_t axes[3]={(int16_t)ax,(int16_t)ay,256};

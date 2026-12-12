@@ -21,7 +21,8 @@ inline void focus(int x, int y, int w, int h) {
 
 inline void title(int ox, const String& s) {
   center(ox, 3, s);
-  display.drawLine(ox+2, 14, ox+61, 14, SSD1306_WHITE);
+  display.fillRoundRect(ox+2,13,16,2,1,SSD1306_WHITE);
+  for(int x=21;x<63;x+=3) display.drawPixel(ox+x,14,SSD1306_WHITE);
 }
 
 inline void tab(int ox, int y, const String& label) {
@@ -54,14 +55,19 @@ inline String ticker(String s, int width) {
 }
 
 inline void meter(int ox, int y, int value, int total) {
-  display.drawRoundRect(ox+2,y,60,6,2,SSD1306_WHITE);
-  int fill = 56 * constrain(value,0,total) / total;
-  if (fill) display.fillRect(ox+4,y+2,fill,2,SSD1306_WHITE);
+  int fill=60*constrain(value,0,total)/total;
+  for(int i=0;i<60;i+=3){
+    int h=i<fill ? 5 : 1;
+    display.fillRect(ox+2+i,y+(5-h)/2,2,h,SSD1306_WHITE);
+  }
 }
 
 inline void score(int ox, int value, int best) {
   // Dot and crown leave space for four digits per counter.
-  display.fillCircle(ox+3,6,2,SSD1306_WHITE);
+  display.drawLine(ox+1,4,ox+3,2,SSD1306_WHITE);
+  display.drawLine(ox+3,2,ox+5,4,SSD1306_WHITE);
+  display.fillRect(ox+1,5,5,3,SSD1306_WHITE);
+  display.drawPixel(ox+3,9,SSD1306_WHITE);
   text(ox+8,3,String(min(value,9999)));
   for(int i=0; i<7; ++i) {
     int h=(i==3 ? 7 : i==0 || i==6 ? 6 : 4);
@@ -72,7 +78,8 @@ inline void score(int ox, int value, int best) {
 
 inline void dialog(int ox, const char* heading, int value, const char* action) {
   display.fillRoundRect(ox+1,34,62,60,5,SSD1306_BLACK);
-  display.drawRoundRect(ox+2,35,60,58,4,SSD1306_WHITE);
+  display.drawRoundRect(ox+2,35,60,58,5,SSD1306_WHITE);
+  display.fillRoundRect(ox+25,37,14,2,1,SSD1306_WHITE);
   center(ox,43,heading);
   center(ox,58,String(value));
   center(ox,76,action);

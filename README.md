@@ -1,4 +1,4 @@
-# ESP32 OS
+# TRXN Pocket OS
 
 Arduino firmware for an ESP32-C3 SuperMini with 4 MB flash. The menu includes a clock, calculator, Wi-Fi setup, BLE mouse, accelerometer demos, notes and games.
 
@@ -11,7 +11,7 @@ Arduino firmware for an ESP32-C3 SuperMini with 4 MB flash. The menu includes a 
 | Shared I²C bus | SDA GPIO 8 and SCL GPIO 9, 400 kHz |
 | Up, down, left, right, select | GPIO 0, 1, 3, 4, 5 respectively, each switched to GND with internal pull-up |
 
-The CPU runs at 160 MHz. Rendering is scheduled at least 16 ms apart. Transferring a full 1024-byte frame at 400 kHz takes over 23 ms, so actual frame rate depends on the bus and app.
+The CPU runs at 160 MHz. Rendering is scheduled at least 28 ms apart. Transferring a full 1024-byte frame at 400 kHz takes over 23 ms, so actual frame rate depends on the bus and app.
 
 ## Build and upload
 
@@ -24,21 +24,22 @@ pio run --target upload
 
 The project uses the ESP32-C3 DevKitM-1 board profile with the SuperMini pins above, Arduino-ESP32 2.0.17 and the 3 MB Huge APP partition layout without OTA. Back up important flash data before changing partition layouts. The default 1.25 MB application partition is too small for this build.
 
-For Arduino IDE, put `Esp32os.ino` and `PocketUI.h` together in an `Esp32os` directory, install the core and libraries listed in `platformio.ini`, select ESP32C3 Dev Module, 4 MB flash and Huge APP. The tested build uses PlatformIO.
+For Arduino IDE, put `Esp32os.ino`, `PocketUI.h`, `Orbit.h` and `Jump.h` together in an `Esp32os` directory, install the core and libraries listed in `platformio.ini`, select ESP32C3 Dev Module, 4 MB flash and Huge APP. The tested build uses PlatformIO.
 
 ## Pocket shell
 
-Up and down select a row. Left and right switch between Tools and Games. Each page remembers the last selection. Hold select on the home screen to adjust animations, brightness and automatic dimming after 60 seconds in the launcher. Preferences persist at EEPROM byte 320, outside the existing notes and score data.
+Up and down select a row. Left and right switch between Tools and Games. Each page remembers the last selection. Hold select on the home screen to adjust animations, brightness and automatic dimming after 60 seconds in the launcher. Paper switches the portrait palette. System shows available heap on hardware. Bytes 320–321 store preferences and 324–327 store the Jump record. Existing notes and records keep their offsets.
 
 ## Controls
 
 - Press select briefly to confirm. Hold it for 600 ms to return to the menu. In Blocks the first hold cancels placement.
-- Clock uses left and right to switch between the clock, stopwatch and manual time entry. Select starts or pauses the stopwatch. Down resets it while stopped. To set local time, use up and down and confirm hours and minutes separately.
-- Calculator adds decimal input, backspace, sign change and scientific mode on the bottom row. Use `f` to switch or enter `1=` as before. R, ^, S and T calculate square root, square, sine and cosine in radians.
-- In Racer, Snake and Tetris, tap select to pause or resume. Racer also accepts left and right steering without a sensor. Tetris shows the next piece and its landing outline. In Blast, a cross indicates an occupied cell.
-- In Math, use up and down to choose an answer. The solution appears after a wrong answer or timeout.
-- In the mouse app, left cycles sensitivity. ADXL now includes a bubble level. In Notes, right toggles completion.
-- In Wi-Fi, select a network. Left rescans the list. In the keyboard, use minus and plus on the bottom row to switch character pages or X to cancel. The fourth row has backspace on the left and connect on the right. Passwords support up to 63 printable ASCII characters. Leave the field blank for an open network. Select again to retry after a failed or empty scan.
+- Clock uses left and right to switch between the clock, stopwatch manual time entry and a countdown. Up/down switch the clock face, adjust the timer from 1 to 99 minutes or change a time field. Up stores the current lap while the stopwatch runs. Select starts or pauses the stopwatch. Down resets it while stopped. To set local time, use up and down and confirm hours and minutes separately.
+- Calculator adds decimal input, backspace, sign change and scientific mode on the bottom row. Use `f` to switch or enter `1=` as before. Press up from the top row to recall one of five binary results from RAM. R, ^, si and co calculate square root, square, sine and cosine in radians.
+- In Racer, Snake and Tetris, tap select to pause or resume. Start Racer with select or a steering key. Racer also accepts left and right steering without a sensor. Tetris shows the next piece and its landing outline. In Blast, a cross indicates an occupied cell.
+- In Jump, steer left and right, wrapping at either edge. Jumping is automatic. Select pauses or retries. Each ten pixels climbed earns a point.
+- In Math, use up and down to choose an answer. Run counts consecutive correct answers. The fraction shows correct answers across all attempts since boot. The solution appears after a wrong answer or timeout.
+- In the mouse app, left cycles sensitivity. Press up and down together while connected to set neutral tilt. ADXL now includes a bubble level. In Notes, right toggles completion.
+- In Wi-Fi, select a network. Left rescans the list. In the keyboard, use minus and plus on the bottom row to switch character pages or X to cancel. The fourth row has backspace on the left and connect on the right. Passwords support up to 63 printable ASCII characters. Open networks connect directly. Select again to retry after a failed or empty scan.
 - For manual time setup, stay on the network list, connect to `ESP32-C3-Clock` with the displayed AP password and open http://192.168.4.1/ . Leaving Wi-Fi closes the setup access point. A successful NTP update replaces manual time with Moscow time (UTC+3).
 - In Notes, confirm the title and then the text to create a note. The check mark saves, the cross cancels and the dash enters a space.
 
@@ -49,6 +50,6 @@ On Linux with g++ and the AddressSanitizer and UndefinedBehaviorSanitizer runtim
 
 ## Browser simulator
 
-After `pio run`, activate Emscripten (tested with 4.0.12) and run `./sim/build.sh`. Open the generated `sim/pocket.html` in a browser. The HTML embeds the same sketch and Adafruit GFX compiled to WebAssembly. The virtual board uses test doubles for GPIO, time, EEPROM, Wi-Fi and BLE. Sliders supply accelerometer input. No external connections are made. Reloading clears simulated data.
+After `pio run`, activate Emscripten (tested with 3.1.74) and run `./sim/build.sh`. Open the generated `sim/pocket.html` in a browser. The HTML embeds the same sketch and Adafruit GFX compiled to WebAssembly. The virtual board uses test doubles for GPIO, time, EEPROM, Wi-Fi and BLE. Sliders supply accelerometer input. Uncheck ADXL345 to simulate a missing device. No external connections are made. Reloading clears simulated data.
 
 For browser smoke tests install Playwright and Chromium, then run `node sim/smoke.cjs`. Set `CHROMIUM` to use a system browser binary. An optional output directory argument saves screen captures.
