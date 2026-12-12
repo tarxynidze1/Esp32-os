@@ -64,3 +64,9 @@ The level view supports setting a relative zero with up and down together. BLE c
 After `pio run`, activate Emscripten (tested with 3.1.74) and run `./sim/build.sh`. Open the generated `sim/pocket.html` in a browser. The HTML embeds the same sketch and Adafruit GFX compiled to WebAssembly. The virtual board uses test doubles for GPIO, time, EEPROM, Wi-Fi and BLE. Sliders supply accelerometer input. Uncheck ADXL345 to simulate a missing device. No external connections are made. Reloading clears simulated data.
 
 For browser smoke tests install Playwright and Chromium, then run `node sim/smoke.cjs`. Set `CHROMIUM` to use a system browser binary. An optional output directory argument saves screen captures.
+
+### Motion and verification
+
+Navigation uses 140 ms ease-out and screen changes use 168 ms. OK acts on the logical selection when released. Hold a direction for 360 ms to repeat supported navigation at 126 ms intervals. Horizontal shortcuts on the launcher and Notes list are single actions. Motion off snaps to the destination. GPIO falling edges are latched during OLED transfers. Multiple edges of one button between polls coalesce. The display skips unchanged frames using a 1 KiB copy. A second 1 KiB buffer keeps the outgoing page during transitions.
+
+After building the simulator, run `node sim/motion.cjs frames` to capture a sequence at 28 ms intervals and check the list highlight on reversal and wrap. Run `PAPER=1 node sim/smoke.cjs` for the light palette. Simulated frame timing does not measure physical OLED performance.

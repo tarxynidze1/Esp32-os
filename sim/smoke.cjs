@@ -95,6 +95,7 @@ const path=require('node:path');
           if(box.width<290 || Math.abs(box.width-2*box.height)>1)throw Error('Landscape display size');
           key(3);shot('classicTitle');key(4);shot('classic');
           key(4,22);key(4);key(2);key(4);shot('foundry');
+          if(canvas.width!==128 || canvas.height!==64)throw Error('Landscape lost after reopening DOOM');
           press(0,true);press(1,true);run(6);press(0,false);press(1,false);run(5);
           shot('map');key(4);run(115);shot('wave');
           press(3,true);run(12);press(3,false);run(7);shot('passage');
