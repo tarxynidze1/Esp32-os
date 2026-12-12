@@ -22,3 +22,7 @@ int frame(int elapsed,int buttons,int ax,int ay,int connected,int sensor){
 uint8_t* pixels(){return display.getBuffer();}
 int currentApp(){return targetCameraX==0 ? (settingsOpen ? -2 : -1) : (int)activeApp;}
 }
+
+#ifdef PROOF
+#include "proof.inc"
+#endif

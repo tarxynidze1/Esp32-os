@@ -10,6 +10,7 @@ using std::max;
 using std::min;
 using std::abs;
 using std::isfinite;
+using std::isnan;
 #define F(x) x
 #define PROGMEM
 #define pgm_read_byte(x) (*(x))

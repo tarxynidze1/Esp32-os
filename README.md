@@ -2,6 +2,8 @@
 
 Arduino firmware for an ESP32-C3 SuperMini with 4 MB flash. The menu includes a clock, calculator, Wi-Fi setup, BLE mouse, accelerometer demos, notes and games.
 
+[Framebuffer gallery, design and verification](docs/design.md)
+
 ## Hardware
 
 | Device | Connection |
@@ -11,7 +13,7 @@ Arduino firmware for an ESP32-C3 SuperMini with 4 MB flash. The menu includes a 
 | Shared I²C bus | SDA GPIO 8 and SCL GPIO 9, 400 kHz |
 | Up, down, left, right, select | GPIO 0, 1, 3, 4, 5 respectively, each switched to GND with internal pull-up |
 
-The CPU runs at 160 MHz. Rendering is scheduled at least 28 ms apart. Transferring a full 1024-byte frame at 400 kHz takes over 23 ms, so actual frame rate depends on the bus and app.
+The CPU runs at 160 MHz. Active frames are scheduled at least 28 ms apart. A settled launcher refreshes every 100 ms. Transferring a full 1024-byte frame at 400 kHz takes over 23 ms, so actual frame rate depends on the bus and app.
 
 ## Build and upload
 
@@ -32,7 +34,7 @@ The project uses the ESP32-C3 DevKitM-1 board profile with the SuperMini pins ab
 
 ## Pocket shell
 
-Up and down select a row. Left and right switch between Tools and Games. Each page remembers the last selection. Hold select on the home screen to adjust animations, brightness and automatic dimming after 60 seconds in the launcher. Paper switches the portrait palette. System shows available heap on hardware. Bytes 320–321 store preferences. Existing notes and records keep their offsets.
+Up and down select a row. Left and right switch between Tools and Games. Each page remembers the last selection. Hold select on the home screen to adjust animations, brightness and automatic dimming after 60 seconds in the launcher. Paper switches the portrait palette. System shows available heap on hardware. The fourth setting changes the launcher between Orbit, List and Grid. Bytes 320–321 keep the original preferences. Byte 322 saves the layout. Existing notes and records keep their offsets.
 
 ## Controls
 
@@ -54,6 +56,8 @@ Up and down select a row. Left and right switch between Tools and Games. Each pa
 
 On Linux with g++ and the AddressSanitizer and UndefinedBehaviorSanitizer runtimes, run `./tests/run.sh`. These tests execute the sketch with simulated hardware. Verify display orientation, button timing, sensor axes, BLE pairing, Wi-Fi, NTP and persistence after reboot on the physical board.
 
+
+The level view supports setting a relative zero with up and down together. BLE calibration has a separate zero.
 
 ## Browser simulator
 

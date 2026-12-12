@@ -5,7 +5,7 @@
 <title>TRXN · Pocket OS</title>
 <style>
 *{box-sizing:border-box}
-:root{color-scheme:light;--accent:#ee5727;--fg:#202322;--paper:#f0eee8}
+:root{color-scheme:light;--accent:#d74519;--fg:#202322;--paper:#f4f3ef}
 body{margin:0;color:var(--fg);background:var(--paper);font:16px/1.45 system-ui,sans-serif}
 main{min-height:100svh;display:grid;align-items:center;justify-content:center;grid-template-columns:350px 330px;gap:clamp(40px,7vw,120px);padding:36px}
 h1{font-size:54px;line-height:1;letter-spacing:-3px;margin:16px 0 28px}
@@ -16,9 +16,9 @@ mark{background:var(--accent);color:white;padding:4px 8px;border-radius:4px}
 .unit{justify-self:center;background:linear-gradient(115deg,#474a4a,#34383a 28%,#2f3233 90%);box-shadow:inset 2px 2px 3px #ffffff60,inset -2px -2px 2px #0006,0 7px 0 #17191a,0 14px 12px #28262033,10px 27px 38px #28262038;border-radius:32px 32px 53px 53px;width:288px;padding:19px 25px 32px;user-select:none;-webkit-user-select:none}
 .brand,.meta,.foot,label{display:flex;align-items:center;justify-content:space-between}
 .brand{color:#e6e4db;letter-spacing:2px;padding:0 5px 12px;font:bold 15px monospace}
-.brand i{width:6px;height:6px;border-radius:50%;background:#bbffba;box-shadow:0 0 7px #82ff80}
-.screen{display:grid;place-items:center;background:#080f13;border:5px solid #17191a;box-shadow:0 1px 1px #ffffff40,inset 0 2px 6px black;border-radius:16px;height:418px}
-canvas{width:192px;height:384px;image-rendering:pixelated;filter:drop-shadow(0 0 3px #89e6ff45)}
+.brand i{width:6px;height:6px;border-radius:50%;background:#ff713d;box-shadow:0 0 7px #ff713d60}
+.screen{display:grid;place-items:center;background:#000;border:5px solid #17191a;box-shadow:0 1px 1px #ffffff40,inset 0 2px 6px black;border-radius:16px;height:418px}
+canvas{width:192px;height:384px;image-rendering:pixelated}
 .unit:has(.wide){width:350px;padding-inline:16px}
 .unit:has(.wide) .screen{height:190px}
 canvas.wide{width:100%;height:auto;max-width:384px;aspect-ratio:2}
@@ -52,7 +52,12 @@ aside{width:min(100%,360px)}
 h1{font-size:34px;margin:12px 0 10px}
 .unit{width:256px;padding:14px 18px 23px}
 .screen{height:clamp(284px,50svh,404px)}
-canvas{height:clamp(256px,46svh,384px);width:auto;aspect-ratio:1/2}
+canvas{height:256px;width:128px}
+@media(min-height:760px){canvas:not(.wide){height:384px;width:192px}.screen{height:404px}}
+@media(max-height:610px){
+  main{padding-block:5px}.screen{height:268px}.unit{padding-block:10px 16px}
+  .pad{grid-template-rows:repeat(3,44px)}
+}
 .unit:has(.wide){width:min(100%,436px);padding-inline:13px}
 .unit:has(.wide) .screen{height:clamp(150px,45vw,214px)}
 canvas.wide{width:100%;height:auto}
@@ -92,22 +97,22 @@ const hints=[
 ['Часы','Влево и вправо — часы, секундомер, настройка и таймер. Вверх меняет циферблат или фиксирует круг. В таймере стрелки меняют минуты. OK — пуск или пауза, вниз сбрасывает остановленный секундомер.'],
 ['Калькулятор','Выбери клавишу стрелками и нажми OK. Внизу есть десятичная точка, удаление и переключатель научного режима. Вверх с верхнего ряда открывает историю.'],
 ['Гонки','Используй влево и вправо либо ползунок X. Вверх — ускорение, вниз — торможение. OK запускает гонку и переключает паузу.'],
-['Wi-Fi','Здесь только тестовые сети. Для подключения выбери сеть и нажми > на экранной клавиатуре.'],
+['Wi-Fi','Здесь только тестовые сети. Для подключения выбери сеть и подтверди ввод галочкой. Минус и плюс меняют страницы.'],
 ['Тетрис','Вверх — поворот, вниз — ускорение. Удерживай влево или вправо для повтора. Контур показывает место посадки. OK — пауза.'],
 ['Змейка','Начни кнопкой OK или стрелкой. Поворачивай стрелками, собирай яблоки. Пока полоска не погасла, яблоко даёт два очка. OK ставит игру на паузу.'],
 ['BLE-мышь','Включи имитацию BLE. Наклоняй датчик ползунками. Влево меняет чувствительность. Вверх и вниз вместе задают ноль. Настоящий курсор не двигается.'],
-['Акселерометр','Выбери режим кнопкой OK. Двигай ползунки X и Y, чтобы наклонить виртуальную плату.'],
+['Акселерометр','Выбери режим кнопкой OK. Двигай ползунки X и Y, чтобы наклонить виртуальную плату. На уровне нажми вверх и вниз одновременно для калибровки.'],
 ['DOOM','Влево и вправо выбирают карту, OK запускает игру. Вверх и вниз — поворот, влево и вправо — движение. Короткое OK — действие. Вверх и вниз вместе открывают карту и паузу, OK продолжает игру.'],
 ['Заметки','OK открывает меню. Вправо отмечает задачу. В редакторе галочка сохраняет, крестик отменяет.'],
 ['Математика','Выбери строку стрелками вверх или вниз и нажми OK за 15 секунд. При ошибке появится разбор примера.'],
 ['Главное меню','Вверх и вниз — выбор. Влево и вправо — инструменты или игры. Удерживай OK для настроек.'],
-['Настройки','OK меняет параметр. Влево — назад. Можно отключить анимацию и приглушить свечение экрана.']
+['Настройки','OK меняет параметр. Влево — назад. Строка Orbit, List или Grid меняет вид меню. Paper инвертирует цвета. Dim снижает яркость.']
 ];
-const keys=[0,1,2,3,4].map(k=>$('[data-k="'+k+'"]')), held=Array(5).fill(false),until=Array(5).fill(0);
+const keys=[0,1,2,3,4].map(k=>$('[data-k="'+k+'"]')), held=Array(5).fill(false),pending=Array(5).fill(false),until=Array(5).fill(0);
 let t=0, last=0, screenId=-99, ready=false;
 function press(k,v){
   held[k]=v; keys[k].classList.toggle('on',v);
-  if(v)until[k]=t+65;
+  if(v){until[k]=t+65;pending[k]=true}
 }
 keys.forEach((b,i)=>{
   b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);press(i,true)};
@@ -117,27 +122,28 @@ keys.forEach((b,i)=>{
 });
 const names=['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter'];
 function onkey(e){
-  if(e.target.tagName==="INPUT" && e.key!=="Enter")return;
+  if(e.type==="keydown" && e.target.tagName==="INPUT" && e.key!=="Enter")return;
   let i=names.indexOf(e.key);if(i<0)return;
   e.preventDefault();if(!e.repeat)press(i,e.type==='keydown');
 }
 window.onkeydown=window.onkeyup=onkey;
-window.onblur=()=>keys.forEach((_,i)=>press(i,false));
+window.onblur=()=>{pending.fill(false);until.fill(0);keys.forEach((_,i)=>press(i,false))};
 $('#zero').onclick=()=>{$('#ax').value=$('#ay').value=0};
 $('#reset').onclick=()=>location.reload();
 function draw(when){
   let dt=Math.round(Math.min(100,when-last));
   if(dt>=28){
     t+=dt;last=when;
-    let buttons=held.reduce((bits,h,i)=>bits|((h||t<=until[i])<<i),0);
-    const flags=Module._frame(dt,buttons,+$('#ax').value,+$('#ay').value,+$('#ble').checked,+$('#sensor').checked);
+    let buttons=held.reduce((bits,h,i)=>bits|((h||pending[i]||t<=until[i])<<i),0);
+    pending.fill(false); // Deliver taps shorter than a slow frame at least once.
+    const flags=Module._proof && window.proofPage!=null?Module._proof(window.proofPage):Module._frame(dt,buttons,+$('#ax').value,+$('#ay').value,+$('#ble').checked,+$('#sensor').checked);
     let portrait=(flags&3)===3, w=portrait?64:128,h=portrait?128:64;
     if(canvas.width!==w){canvas.width=w;canvas.height=h;canvas.classList.toggle('wide',!portrait)}
     const offset=Module._pixels(),raw=Module.HEAPU8,im=ctx.createImageData(w,h);
     for(let y=0;y<h;y++)for(let x=0;x<w;x++){
       let u=portrait?y:x,v=portrait?63-x:y;
       const on=((raw[offset+u+(v>>3)*128]>>(v&7))&1)^((flags>>2)&1);
-      if(on){let p=(x+y*w)*4;im.data.set([202,242,255,255],p)}
+      if(on){let p=(x+y*w)*4;im.data.set([255,255,255,255],p)}
     }
     canvas.style.opacity=(flags&8)?'.42':'1';
     ctx.putImageData(im,0,0);
