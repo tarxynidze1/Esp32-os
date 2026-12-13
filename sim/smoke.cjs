@@ -60,7 +60,7 @@ const path=require('node:path');
         if(id===3){shot('scan');run(24)}
         if(id===2){shot('start');key(4);run(36);shot('raceFar');run(19)}
         shot('app'+id);
-        if(id===0){key(0);shot('digital');key(3);key(4);shot('chrono');key(4);key(3);shot('set');key(3);shot('timer')}
+        if(id===0){key(0);shot('digital');key(3);key(4);shot('chrono');key(0);shot('lap');key(4);key(3);shot('set');key(4);shot('minutes');key(3);shot('timer');key(4);run(32);shot('counting');key(4)}
         if(id===1){
           checkKeys(5);
           key(4);key(1);key(1);key(1);key(2);key(4);key(3);
@@ -73,14 +73,34 @@ const path=require('node:path');
         }
         if(id===9){
           key(4);shot('editor');
-          for(let n=0;n<2;n++){key(4);key(0);key(2);key(2);key(4)}
+          // Exercise the real 5x8 keyboard, including space and wrapped travel.
+          function typeNote(text,name){
+            let row=0,col=0;
+            const layout='abcdefghijklmnopqrstuvwxyz0123456789 <VX';
+            for(const ch of text+'V'){
+              const index=layout.indexOf(ch),r=Math.floor(index/5),c=index%5;
+              if(index<0)throw Error('Missing keyboard character');
+              while(row!==r){
+                const down=(r-row+8)%8<=4;
+                key(down?1:0);row=(row+(down?1:7))%8;
+              }
+              while(col!==c){
+                const right=(c-col+5)%5<=2;
+                key(right?3:2);col=(col+(right?1:4))%5;
+              }
+              if(ch==='V')shot(name);
+              key(4);
+            }
+          }
+          typeNote('ideas','noteTitle');
+          typeNote('draw a new clock face','noteBody');
           key(3);run(48);shot('done');key(4);shot('actions');
-          key(1);key(1);key(4);shot('read');key(2);key(1);key(4);shot('delete');
+          key(1);key(1);key(4);shot('read');key(2);key(1);key(4);shot('delete');key(3);shot('confirm');key(2);key(4);shot('cancelled');
         }
-        if(id===3){key(4);shot('password');key(0);key(4);shot('symbols');key(3);key(4);
+        if(id===3){key(4);shot('password');key(4);key(3);key(4);key(2);shot('masked');key(0);key(4);shot('symbols');key(3);key(4);
           key(1);key(4);shot('network')}
-        if(id===6){$('#ble').checked=true;run(10);shot('mouse');$('#ble').checked=false}
-        if(id===7){key(4);shot('cube');key(4);key(1);key(4);shot('balls');key(4);key(1);key(4);shot('level');$('#ax').value=120;$('#ay').value=-80;run(16);shot('tilted');$('#ax').value=$('#ay').value=0;$('#sensor').checked=false;run(12);shot('missing');$('#sensor').checked=true}
+        if(id===6){$('#ble').checked=true;run(10);shot('mouse');press(3,true);run(4);shot('rightButton');press(3,false);run(3);key(2);shot('speed');$('#ble').checked=false}
+        if(id===7){key(4);shot('cube');$('#ax').value=-60;$('#ay').value=110;run(16);shot('rotated');$('#ax').value=$('#ay').value=0;key(4);key(1);key(4);shot('balls');key(4);key(1);key(4);shot('level');$('#ax').value=120;$('#ay').value=-80;run(16);shot('tilted');$('#ax').value=$('#ay').value=0;$('#sensor').checked=false;run(12);shot('missing');$('#sensor').checked=true}
         if(id===10){
           key(1);shot('answer');run(480);shot('solution');
           key(4);key(4);shot('attempt');
@@ -109,7 +129,14 @@ const path=require('node:path');
         if(screenId!==-1) throw Error('Exit failed for '+id);
         key(1);
       }
-      if(Module._proof)for(let i=0;i<19;i++){window.proofPage=i;run(1);shot('proof'+i)}
+      if(Module._proof){
+        for(let i=0;i<35;i++){window.proofPage=i;run(1);shot('proof'+i)}
+        if(shots.proof23!==shots.proof24)throw Error('Masked passwords differ');
+      }
+      for(const [a,b] of [['delete','confirm'],['set','minutes'],['mouse','rightButton'],
+                        ['password','masked'],['cube','rotated'],['timer','counting']]){
+        if(shots[a]===shots[b])throw Error('No visible response: '+b);
+      }
       window.proofPage=null;
       return shots;
     },!!process.env.PAPER);
