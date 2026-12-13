@@ -41,12 +41,9 @@ const assert=require('node:assert/strict');
     });
     const {rows,frames}=result;
     console.log('List y at 28 ms intervals:',rows.join(', '));
-    assert.equal(rows[0],rows[1]);
-    assert(rows[1]<rows[2] && rows[2]<rows[3] && rows[3]===rows[4]);
-    assert(rows[5]<rows[4] && rows[6]<rows[5]);
-    assert.equal(rows[9],rows[0]);
-    assert.equal(rows[16]-rows[0],80);
-    for(let i=12;i<=16;i++)assert(rows[i]>rows[i-1]);
+    assert.deepEqual(rows.map(y=>y-rows[0]),[
+      0,16,16,16,0,0,0,0,0,0,0,80,80,80,80,80,80,80
+    ]);
     if(process.argv[2]){
       fs.mkdirSync(process.argv[2],{recursive:true});
       frames.forEach((f,i)=>fs.writeFileSync(process.argv[2]+'/'+String(i).padStart(4,'0')+'.png',Buffer.from(f,'base64')));

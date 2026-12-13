@@ -233,9 +233,9 @@ int main() {
     assert(cameraX==64 && activeApp==app);
     display.setRotation(3);
   }
-  motion=true; cCol=0; calcX=targetCalcX=calcui::keyX(0); historyPos=-1;
+  motion=true; cCol=0; historyPos=-1;
   btnJustPressed[2]=true; loopCalc(); btnJustPressed[2]=false;
-  assert(cCol==3 && calcX==calcui::keyX(0));
+  assert(cCol==3);
   UiTrack track; uint32_t origin=0xfffffff0u;
   assert(track.move(100,origin)==0);
   float mid=track.move(100,origin+56); assert(mid>60 && mid<70);
@@ -246,11 +246,13 @@ int main() {
   assert(ui::ticker("ABCDEFGHIJK",6)=="ABCDEF");
   tick+=1400;assert(ui::ticker("ABCDEFGHIJK",6)=="CDEFGH");
   assert(ui::ticker("Network",6)=="Networ");
-  for(int step=0;step<7;++step){
-    tick+=28; updateAnimations();
-    assert(calcX>=calcui::keyX(0) && calcX<=calcui::keyX(3));
+  cEng=false; cMaxRows=5; cRow=4; cCol=3;
+  strcpy(dv,"14");
+  for(int i=0;i<2;++i){
+    btnJustReleased[4]=true; loopCalc(); btnJustReleased[4]=false;
+    assert(cEng==(i==0) && cRow==cMaxRows-1 && cCol==3);
+    assert(!strcmp(dv,"14"));
   }
-  assert(calcX==targetCalcX);
   // An empty final keyboard slot must not be a dead end for OK.
   vkPage=KEY_PAGES-1;vkR=2;vkC=2;wSt=W_KEYBOARD;
   strcpy(wPwd,"abc");btnJustReleased[4]=true;loopWifi();btnJustReleased[4]=false;

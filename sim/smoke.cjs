@@ -13,6 +13,12 @@ const path=require('node:path');
     await page.evaluate(()=>{window.requestAnimationFrame=()=>0});
     await page.setContent(fs.readFileSync(path.join(__dirname,"pocket.html"),"utf8"));
     await page.waitForFunction(()=>ready,null,{polling:50,timeout:5000});
+    const sketch=await page.evaluate(async()=>{
+      const response=await fetch(document.querySelector('#sketch').href);
+      return response.text();
+    });
+    if(sketch!==fs.readFileSync(path.join(__dirname,'../Esp32os.ino'),'utf8'))
+      throw Error('Embedded sketch differs from firmware source');
     const shots=await page.evaluate(light=>{
       const shots={};
       function run(n){while(n--)draw(last+32)}

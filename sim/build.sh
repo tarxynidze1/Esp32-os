@@ -13,10 +13,13 @@ em++ -std=c++14 -DSIM_DISPLAY -DARDUINO=10819 -I"$tmp" -I"$gfx" ${PROOF:+-DPROOF
   -sSINGLE_FILE=1 -sENVIRONMENT=web -sEXPORTED_RUNTIME_METHODS=HEAPU8 \
   -sEXPORTED_FUNCTIONS=_initBoard,_frame,_pixels,_currentApp${PROOF:+,_proof} -o "$tmp/board.js"
 python3 - "$tmp/board.js" "$gfx/Adafruit_GFX.cpp" <<'PY'
-import sys
+import sys, json
 from pathlib import Path
 js, gfx = map(Path,sys.argv[1:])
 license = gfx.read_text().split("*/",1)[0]+"*/"
 html=Path("template.html").read_text()
+# Keep the offline source view in sync with this build. Escape script delimiters.
+source = json.dumps(Path("../Esp32os.ino").read_text()).replace("<", r"\u003c")
+html = html.replace("/*SKETCH*/", source)
 Path("pocket.html").write_text(html.replace("/*BOOT*/",license+"\n"+js.read_text()))
 PY
