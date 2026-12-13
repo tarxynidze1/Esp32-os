@@ -65,6 +65,7 @@ struct Adafruit_SSD1306 {
   void getTextBounds(String s,int,int,int16_t*,int16_t*,uint16_t* w,uint16_t* h){*w=s.size()*6;*h=8;}
   NOOP(dim) NOOP(clearDisplay) NOOP(display) NOOP(drawBitmap) NOOP(drawCircle) NOOP(drawCircleHelper)
   NOOP(drawLine) NOOP(drawPixel) NOOP(drawRect) NOOP(drawRoundRect) NOOP(fillCircle)
+  NOOP(drawFastHLine) NOOP(drawFastVLine)
   NOOP(fillRect) NOOP(fillRoundRect) NOOP(invertDisplay) NOOP(print) NOOP(setCursor)
   NOOP(setRotation) NOOP(setTextColor) NOOP(setTextSize) NOOP(setTextWrap)
 };

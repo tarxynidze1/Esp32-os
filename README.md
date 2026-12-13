@@ -77,9 +77,11 @@ Run `node sim/interiors.cjs` to navigate all 11 apps in Chromium. Pass an output
 
 For boundary cases build with `PROOF=1 ./sim/build.sh`, then run `node sim/smoke.cjs specimens`. The extra screens include a full editor, a four-digit score, an exponential result, a network timeout and two different 63-character passwords that must render identically. Rebuild with `./sim/build.sh` to omit the test fixtures from the standalone HTML.
 
-### Game screens
+### App screens
 
-![Racer, Tetris and the landscape arena captured from the simulator](docs/games.png)
+![Clock, timer, Notes, Wi-Fi, Mouse, Level, Racer, Tetris, Snake, Math and the landscape arena](docs/apps.png)
+
+These captures show the OLED output at 4× scale. Each portrait view uses 64 × 128 pixels. The three landscape views use 128 × 64 pixels.
 
 The original sketch shares graphics data with [Doom Nano by David Ruiz](https://github.com/daveruiz/doom-nano/tree/234640478b38f16558b34b543ef6ff14b72e3fb2). The upstream README credits third-party sprites. The new skyline landmarks, case and pack artwork are drawn directly in this project.
 
