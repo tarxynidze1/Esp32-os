@@ -43,7 +43,7 @@ Up and down select a row. Left and right switch between Tools and Games. Each pa
 - Calculator has 20 keys in basic mode and 24 in scientific mode. The `ƒx` key switches layouts. Entering `1=` still opens scientific mode. The top row adds square root, square, sine and cosine in radians. AC clears the display and returns to the basic layout. Press up from the top row to see the last five successful calculations in RAM. Up selects older entries, down selects newer ones, left cancels and select recalls a result.
 - Racer starts with select or a steering key. Steer with left/right or the accelerometer. Hold up to accelerate or down to brake. Each car passed scores one point.
 - Snake starts with any key. Apples collected within five seconds score two points, then one. The bar under the score shows the remaining bonus time.
-- Tetris uses a shuffled bag of seven pieces. Hold left/right to shift repeatedly. Up rotates, down speeds the drop. The outline shows the landing position. A line earns ten points. The level increases every five lines.
+- Tetris uses a shuffled bag of seven pieces. Hold left/right to shift repeatedly. Up rotates, down speeds the drop. Four corner dots show each landing cell. A line earns ten points. The level increases every five lines.
 - In Racer, Snake and Tetris, tap select to pause, resume or retry.
 - DOOM uses the 128×64 landscape orientation. Left/right switch between the original Classic map and Foundry. Select starts the game. Use up/down to turn and left/right to move. Tap select for the game action. Press up and down together to pause and view the map. Select resumes.
 - In Math, choose an answer with up or down and press select within 15 seconds. After a mistake the cross marks the answer you chose and the check mark shows the solution. The middle line shows an equivalent calculation. RUN counts consecutive correct answers. The fraction counts correct answers across all attempts since boot.
@@ -61,18 +61,18 @@ The level view supports setting a relative zero with up and down together. BLE c
 
 ## Browser simulator
 
-After `pio run`, activate Emscripten (tested with 3.1.74) and run `./sim/build.sh`. Open the generated `sim/pocket.html` in a browser. The HTML embeds the same sketch and Adafruit GFX compiled to WebAssembly. The virtual board uses test doubles for GPIO, time, EEPROM, Wi-Fi and BLE. Sliders supply accelerometer input. Uncheck ADXL345 to simulate a missing device. No external connections are made. Reloading clears simulated data.
+After `pio run`, activate Emscripten (tested with 3.1.74) and run `./sim/build.sh`. Open the generated `sim/pocket.html` in a browser. The HTML embeds the same sketch and Adafruit GFX compiled to WebAssembly. The virtual board uses test doubles for GPIO, time, EEPROM, Wi-Fi and BLE. Sliders supply accelerometer input. Uncheck ADXL345 to simulate a missing device. The source link opens the exact embedded Esp32os.ino as plain text in a new tab. No external connections are made. Reloading clears simulated data.
 
 For browser smoke tests install Playwright and Chromium, then run `node sim/smoke.cjs`. Set `CHROMIUM` to use a system browser binary. An optional output directory argument saves screen captures.
 
 ### Motion and verification
 
-Navigation uses 140 ms ease-out and screen changes use 168 ms. OK acts on the logical selection when released. Hold a direction for 360 ms to repeat supported navigation at 126 ms intervals. Horizontal shortcuts on the launcher and Notes list are single actions. Motion off snaps to the destination. GPIO falling edges are latched during OLED transfers. Multiple edges of one button between polls coalesce. The display skips unchanged frames using a 1 KiB copy. A second 1 KiB buffer keeps the outgoing page during transitions.
+Focus follows the selected item immediately, including reversals and wrap. Orbit movement uses 140 ms ease-out and screen changes use 168 ms. OK acts on the logical selection when released. Hold a direction for 360 ms to repeat supported navigation at 126 ms intervals. Horizontal shortcuts on the launcher and Notes list are single actions. Motion off snaps to the destination. GPIO falling edges are latched during OLED transfers. Multiple edges of one button between polls coalesce. The display skips unchanged frames using a 1 KiB copy. A second 1 KiB buffer keeps the outgoing page during transitions.
 
 After building the simulator, run `node sim/motion.cjs frames` to capture a sequence at 28 ms intervals and check the list highlight on reversal and wrap. Run `PAPER=1 node sim/smoke.cjs` for the light palette. Simulated frame timing does not measure physical OLED performance.
 
 ### App screen tests
 
-Run `node sim/interiors.cjs` to navigate all 11 apps in Chromium. Pass an output directory to capture every frame at 28 ms intervals. The test samples the actual OLED pixels for list, keypad, dialog and map movement. It checks mid-flight reversals in Calculator, Notes, Wi-Fi and Math.
+Run `node sim/interiors.cjs` to navigate all 11 apps in Chromium. Pass an output directory to capture every frame at 28 ms intervals. The test samples the actual OLED pixels for list, keypad, dialog and map movement. It checks immediate reversals in Calculator, Notes, Wi-Fi and Math.
 
 For boundary cases build with `PROOF=1 ./sim/build.sh`, then run `node sim/smoke.cjs specimens`. The extra screens include a full editor, a four-digit score, an exponential result, a network timeout and two different 63-character passwords that must render identically. Rebuild with `./sim/build.sh` to omit the test fixtures from the standalone HTML.

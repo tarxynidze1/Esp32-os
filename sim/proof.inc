@@ -37,10 +37,10 @@ extern "C" int proof(int page){
   }else if(page==15){
     wSt=W_KEYBOARD;strcpy(wPwd,"example");drawWifi(0);
   }
-  if(page==16){mgSt=MG_PLAY;mgOpStr="81:9+42";mgStartTime=tick;mgOpts[0]=51;mgOpts[1]=49;mgOpts[2]=81;mgOpts[3]=56;mgSel=0;mgSelAnimY=0;drawMath(0);}
+  if(page==16){mgSt=MG_PLAY;mgOpStr="81:9+42";mgStartTime=tick;mgOpts[0]=51;mgOpts[1]=49;mgOpts[2]=81;mgOpts[3]=56;mgSel=0;drawMath(0);}
   if(page==17){mgSt=MG_OVER;mathTimedOut=false;mgSel=2;mgAns=51;drawMath(0);}
   if(page==18){
-    cClear();cEng=false;cMaxRows=5;historyPos=-1;calcX=1;calcY=46;
+    cClear();cEng=false;cMaxRows=5;historyPos=-1;cCol=cRow=0;
     cKey('8');cKey('/');cKey('0');cKey('=');drawCalc(0);
   }
   if(page==19){
@@ -56,14 +56,14 @@ extern "C" int proof(int page){
       strcpy(notes[i].title,names[i]);
       notes[i].inUse=true;notes[i].isTicked=i%2;
     }
-    nSt=N_LIST;nSel=4;nSelAnimY=68;drawNotes(0);
+    nSt=N_LIST;nSel=4;drawNotes(0);
   }
   if(page==22){
     nSt=N_EDIT_TEXT;strcpy(nKbdBuf,"1234567890123456789012345678901");
-    kbdAnimX=36;kbdAnimY=77;drawNotes(0);
+    nKbdX=3;nKbdY=7;drawNotes(0);
   }
   if(page==23 || page==24){
-    wSt=W_KEYBOARD;wNet[0].ssid="Library";wSel=0;vkPage=0;vkX=5;vkY=30;
+    wSt=W_KEYBOARD;wNet[0].ssid="Library";wSel=0;vkPage=0;vkC=vkR=0;
     memset(wPwd,page==23?'a':'z',63);wPwd[63]=0;drawWifi(0);
   }
   if(page==25){
@@ -73,7 +73,7 @@ extern "C" int proof(int page){
     wSt=W_CONNECTING;wTm=tick-8000;drawWifi(0);
   }
   if(page==27){
-    wSt=W_LIST;wCt=12;wSel=11;networkY.reset(51);
+    wSt=W_LIST;wCt=12;wSel=11;
     for(int i=8;i<12;i++){
       wNet[i].ssid=String("Net ")+String(i+1);
       wNet[i].rssi=-32-(i-8)*18;wNet[i].locked=i%2;
@@ -89,7 +89,7 @@ extern "C" int proof(int page){
   if(page==30){
     mgSt=MG_PLAY;mgOpStr="9604:98";mgStartTime=tick-14500;
     mgOpts[0]=100;mgOpts[1]=98;mgOpts[2]=108;mgOpts[3]=88;
-    mgSel=3;mgSelAnimY=57;drawMath(0);
+    mgSel=3;drawMath(0);
   }
   if(page==31){
     mgSt=MG_OVER;mgAns=98;mathTimedOut=false;drawMath(0);

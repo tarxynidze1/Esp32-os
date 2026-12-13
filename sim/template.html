@@ -89,10 +89,12 @@ canvas.wide{width:100%;height:auto}
 <label>Имитация BLE <input id="ble" type="checkbox"></label>
 <div class="foot"><button id="zero">Выровнять</button><button id="reset">Перезапустить</button></div>
 <p class="hint">Скетч работает локально. Датчик и сети виртуальные. Не вводи настоящий пароль. При перезапуске данные симулятора сбрасываются.</p>
+<a id="sketch" class="hint" target="_blank" rel="noopener">Открыть код Esp32os.ino ↗</a>
 </aside>
 </main>
 <script>
 const $=s=>document.querySelector(s),canvas=$('canvas'),ctx=canvas.getContext('2d');
+$('#sketch').href=URL.createObjectURL(new Blob([/*SKETCH*/],{type:"text/plain;charset=utf-8"}));
 const hints=[
 ['Часы','Влево и вправо — часы, секундомер, настройка и таймер. Вверх меняет циферблат или фиксирует круг. В таймере стрелки меняют минуты. OK — пуск или пауза, вниз сбрасывает остановленный секундомер.'],
 ['Калькулятор','Выбери клавишу стрелками и нажми OK. Внизу есть десятичная точка, удаление и переключатель научного режима. Вверх с верхнего ряда открывает историю.'],

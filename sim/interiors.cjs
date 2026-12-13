@@ -46,9 +46,7 @@ const fs=require('node:fs');
           if(i===3)press(k,false);
           run(1);read();
         }
-        if(trace[0]<0 || trace[1]!==trace[0] || trace[6]-trace[0]!==d ||
-           trace[7]!==trace[6] || new Set(trace).size<4 ||
-           trace.some((p,i)=>i && (p-trace[i-1])*d<0))
+        if(trace[0]<0 || trace.slice(1).some(x=>x!==trace[0]+d))
           throw Error(name+' position at 28 ms: '+trace);
       }
       function reverse(name,k,back,h,f,a,b){
@@ -58,9 +56,9 @@ const fs=require('node:fs');
         press(k,true);run(1);read();run(1);read();press(k,false);run(1);read();
         press(back,true);run(1);read();run(1);read();run(1);read();press(back,false);
         for(let i=0;i<4;i++){run(1);read()}
-        if(trace[0]!==trace[1] || trace[2]<=trace[1] || trace[3]<=trace[2] ||
-           trace[4]!==trace[3] || trace[5]>=trace[4] || trace[6]>=trace[5] ||
-           trace[9]!==trace[0])throw Error(name+' reversal: '+trace);
+        if(trace[0]<0 || trace[1]<=trace[0] ||
+           trace.slice(1,4).some(x=>x!==trace[1]) ||
+           trace.slice(4).some(x=>x!==trace[0]))throw Error(name+' reversal: '+trace);
       }
       run(32);
       enter(0);key(0);key(3);key(4);run(18);key(0);key(4);key(3);key(4);
@@ -87,7 +85,7 @@ const fs=require('node:fs');
       reverse('Networks reversal',1,0,false,1,16,85);
       travel('Networks',1,false,1,16,85,17);
       key(0);key(4);
-      travel('Password',1,false,5,30,123,19);
+      travel('Password',1,false,5,30,123,18);
       key(4);key(2);key(4);key(1);key(1);key(4);run(10);home();
       key(1);enter(6);$('#ble').checked=true;run(12);key(3);key(1);key(2);home();
       $('#ble').checked=false;
