@@ -589,76 +589,96 @@ inline void checkBox(int x,int y,bool checked){
 
 // ----- Arcade -----
 namespace arcade {
-// Bitmaps in road order, from the horizon towards the driver.
-const byte distant[] PROGMEM={0x70,0xf8,0x88};
+// Rear profiles at three distances, followed by the player coupe.
+const byte distant[] PROGMEM={
+  0x70,0xf8,0x88
+};
 const byte middle[] PROGMEM={
-  0x3e,0x00,0x41,0x00,0xff,0x80,0x5d,0x00,0xff,0x80,0x41,0x00
+  0x3e,0x00,0x41,0x00,0xff,0x80,0x80,0x80,0xe3,0x80,0x63,0x00
 };
 const byte close[] PROGMEM={
-  0x1f,0xc0,0x30,0x60,0x48,0x10,0xff,0xf8,0xff,0xf8,
-  0x8f,0x88,0xfc,0xf8,0x7f,0xf0,0x60,0x30
+  0x1f,0xc0,0x20,0x20,0x40,0x10,0xff,0xf8,0x80,0x08,0xef,0xb8,
+  0x80,0x08,0x7f,0xf0,0x30,0x60
 };
 const byte coupe[] PROGMEM={
-  0x0f,0xf0,0x18,0x18,0x34,0x0c,0x6a,0x06,0xff,0xff,0x40,0x02,
-  0xff,0xff,0x80,0x01,0xbd,0xbd,0x80,0x01,0xe7,0xe7,0xff,0xff,
-  0x66,0x66,0x60,0x06,0x60,0x06
+  0x0f,0xf0,0x18,0x18,0x30,0x0c,0x20,0x04,0x24,0x04,0x40,0x02,
+  0xff,0xff,0xc0,0x03,0xbc,0x3d,0xbf,0xfd,0x81,0x81,0xff,0xff,
+  0x60,0x06,0x60,0x06,0x60,0x06
 };
 
 inline int trafficY(float depth){return 37+int(depth*0.68f);}
+inline int laneSpan(int y){return 10+(y-37)*66/74;}
 inline int trafficX(int carX,int y){
-  int scale=min(76,10+(y-37)*66/74);
-  return 32+(carX-27)*scale/76;
+  return 32+(carX-27)*min(76,laneSpan(y))/76;
 }
+
 inline void traffic(int ox,int carX,float depth){
   int y=trafficY(depth);
   int x=ox+trafficX(carX,y);
   int w=y<56?5:y<83?9:13;
   int h=y<56?3:y<83?6:9;
-  int pad=y<83?2:1;
-  display.fillRect(x-w/2-pad,y-1,w+2*pad,h+2,SSD1306_BLACK);
-  display.drawBitmap(x-w/2,y,y<56?distant:y<83?middle:close,w,h,SSD1306_WHITE);
+  display.fillRect(x-w/2-1,y-1,w+2,h+2,BLACK);
+  display.drawBitmap(x-w/2,y,y<56?distant:y<83?middle:close,w,h,WHITE);
+}
+
+inline void racerNumber(int right,int value){
+  char digits[12];
+  int length=snprintf(digits,sizeof(digits),"%d",value);
+  if(length<=3)calcui::readout(right,17,digits,false);
+  else calcui::expression(right,11,digits,7);
+}
+
+inline void racerScores(int ox,int passed,int best){
+  static const byte crown[] PROGMEM={0x88,0xa8,0xf8,0x70,0xf8};
+  ui::label(ox+2,2,"PASSED");
+  display.drawBitmap(ox+37,2,crown,5,5,WHITE);
+  ui::label(ox+46,2,"BEST");
+  display.drawLine(ox+32,2,ox+32,16,WHITE);
+  racerNumber(ox+29,passed);
+  racerNumber(ox+62,best);
 }
 
 inline void road(int ox,int offset){
-  // Two ridges and a striped setting sun.
-  display.fillCircle(ox+46,25,10,SSD1306_WHITE);
-  for(int y=24;y<34;y+=3)display.drawLine(ox+36,y,ox+56,y,SSD1306_BLACK);
-  const byte ridge[][2]={{0,29},{5,32},{16,19},{27,31},{33,25},{42,34},{53,28},{58,31},{63,27}};
+  display.fillCircle(ox+47,25,7,WHITE);
+  display.drawLine(ox+40,26,ox+54,26,BLACK);
+  display.drawLine(ox+40,29,ox+54,29,BLACK);
+
+  const byte ridge[][2]={
+    {0,29},{6,26},{14,26},{20,31},{27,31},{32,36},
+    {39,34},{46,34},{54,31},{63,31}
+  };
   for(int i=1;i<9;i++){
     int x0=ridge[i-1][0],y0=ridge[i-1][1],x1=ridge[i][0],y1=ridge[i][1];
     for(int x=x0;x<x1;x++){
       int y=y0+(y1-y0)*(x-x0)/(x1-x0);
-      display.drawLine(ox+x,y,ox+x,36,SSD1306_BLACK);
-      display.drawPixel(ox+x,y,SSD1306_WHITE);
+      display.drawLine(ox+x,y+1,ox+x,36,BLACK);
+      display.drawPixel(ox+x,y,WHITE);
     }
   }
-  for(int i=1;i<=5;i++)
-    display.drawLine(ox+16-i,20+i,ox+16+i/2,20+i,WHITE);
-  display.drawLine(ox+16,24,ox+11,31,WHITE);
-  display.drawLine(ox+33,28,ox+30,33,SSD1306_WHITE);
-  display.drawLine(ox,36,ox+63,36,SSD1306_WHITE);
-  // Paint from the horizon towards the camera. The outside kerbs and the
-  // centre markings use the same projected distance, including near corners.
+  display.drawLine(ox,36,ox+63,36,WHITE);
+
+  // The lane dividers, shoulder and traffic share a vanishing point.
   for(int d:{-1,1}){
-    display.drawLine(ox+32+d*3,37,ox+32+d*31,127,WHITE);
+    for(int y=37;y<128;y++){
+      int edge=32+d*(26*laneSpan(y)/76);
+      display.drawPixel(ox+edge,y,WHITE);
+    }
     for(int i=offset;i<120;i+=24){
       int y=37+i*i/160;
-      int h=min(127-y,max(1,i*i/890));
-      int lane=ox+32+d*(1+(y-37)/10);
-      display.drawLine(lane,y,lane+d*(h/10),y+h,WHITE);
-      if(i>52){
-        for(int j=0;j<h;j++){
-          int edge=32+d*(4+(y+j-37)*28/90);
-          int w=1+(y+j-37)/36;
-          int left=max(0,edge-(d<0?w-1:0));
-          if(left<64)display.fillRect(ox+left,y+j,min(w,64-left),1,WHITE);
+      int h=min(128-y,max(1,i*i/970));
+      for(int j=0;j<h;j++){
+        int span=laneSpan(y+j);
+        display.drawPixel(ox+32+d*(9*span/76),y+j,WHITE);
+        if(i>48){
+          int edge=32+d*(26*span/76);
+          display.drawPixel(ox+edge+d,y+j,WHITE);
         }
       }
-      if(i>42 && y<99){
-        int post=ox+32+d*(7+(y-37)/3);
-        int height=2+(y-37)/9;
-        display.fillRect(post,y-height,1,height,WHITE);
-        display.fillRect(post-1,y-height,3,2,WHITE);
+      if(i>40 && y<99){
+        int post=ox+32+d*(26*laneSpan(y)/76+3+(y-37)/12);
+        int height=2+(y-37)/10;
+        display.drawLine(post,y-height,post,y-1,WHITE);
+        display.drawLine(post-1,y-height,post+1,y-height,WHITE);
       }
     }
   }
@@ -669,11 +689,14 @@ inline void racerLogo(int ox){
     {30,17,17,30,20,18,17},{14,17,17,31,17,17,17},{15,16,16,16,16,16,15},
     {31,16,16,30,16,16,31},{30,17,17,30,20,18,17}
   };
-  display.fillRect(ox+1,43,62,47,SSD1306_BLACK);
+  display.fillRect(ox+1,43,62,56,BLACK);
   for(int k=0;k<5;k++)for(int j=0;j<7;j++)for(int i=0;i<5;i++)
     if(letters[k][j]&(16>>i))display.fillRect(ox+1+k*12+2*i+(6-j)/2,48+j*2,2,2,SSD1306_WHITE);
-  for(int i=0;i<20;i++)display.fillRect(ox+2+i*3,65+(i%2)*2,3,2,SSD1306_WHITE);
-  ui::action(ox,72,"Start",orbit::Play);
+  display.drawLine(ox+6,66,ox+57,66,WHITE);
+  ui::action(ox,73,"Start",orbit::Play);
+  ui::arrow(ox+15,94,-1,0);
+  ui::caption(ox,92,"STEER");
+  ui::arrow(ox+48,94,1,0);
 }
 
 const byte apple[] PROGMEM={0x0c,0x18,0x6c,0xfc,0xbc,0xfc,0x68};
@@ -698,6 +721,13 @@ inline void score(int ox,arcade::Badge id,int value,int best){
   };
   static const byte crown[]={0x10,0x92,0xba,0xfe,0x7c,0x7c,0,0x7c};
   display.drawBitmap(ox+2,2,badges[id],8,8,WHITE);
+  if(id==BRICKS && (value>=100 || best>=100)){
+    // Reserve five compact digits per side without touching either icon.
+    display.drawBitmap(ox+33,2,crown,8,8,WHITE);
+    calcui::expression(ox+30,4,String(value).c_str(),5);
+    calcui::expression(ox+62,4,String(best).c_str(),5);
+    return;
+  }
   int end=value<10?18:value<100?26:32;
   int start=best<10?46:best<100?38:33;
   display.drawBitmap(ox+start,2,crown,8,8,WHITE);
@@ -1391,11 +1421,21 @@ const static uint8_t bmp_imp_bits[] PROGMEM = { 0x00,0x00,0x00,0x00,0x00,0x00,0x
 const static uint8_t bmp_imp_mask[] PROGMEM = { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x03,0xc0,0x00,0x00,0x03,0xc0,0x00,0x00,0x07,0xe0,0x00,0x00,0x07,0xe0,0x00,0x00,0x03,0xe0,0x00,0x01,0x07,0xf1,0x80, 0x00,0xdf,0xfe,0x00,0x00,0x3f,0xfe,0x00,0x00,0x7f,0xff,0x00,0x01,0xff,0xff,0x80,0x00,0xff,0xff,0x80,0x01,0xff,0xff,0x80,0x03,0xcf,0xf1,0xc0,0x01,0xc7,0xf1,0xc0, 0x01,0x87,0xf1,0xc0,0x03,0x0f,0xf9,0x80,0x03,0x0f,0xfb,0x80,0x01,0x8f,0xff,0x80,0x03,0x9f,0x79,0x00,0x00,0x1f,0x7c,0x00,0x00,0x0f,0x78,0x00,0x00,0x0f,0x78,0x00, 0x00,0x07,0x30,0x00,0x00,0x07,0x38,0x00,0x00,0x07,0x30,0x00,0x00,0x07,0x30,0x00,0x00,0x03,0x78,0x00,0x00,0x07,0x30,0x00,0x00,0x0f,0x80,0x00,0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,0x00,0x03,0xc0,0x00,0x00,0x07,0xc0,0x00,0x00,0x07,0xe0,0x00,0x00,0x07,0xc0,0x00,0x01,0x07,0xe1,0x00,0x00,0x8f,0xfa,0x00,0x00,0xff,0xfe,0x00, 0x00,0x3f,0xfe,0x00,0x01,0x7f,0xff,0x80,0x00,0xff,0xff,0x00,0x01,0xff,0xff,0x80,0x03,0xcf,0xfb,0xc0,0x03,0x87,0xf1,0xc0,0x03,0xcf,0xf3,0xc0,0x01,0xcf,0xf1,0x80, 0x00,0xcf,0xf1,0x00,0x00,0x0f,0xfb,0x80,0x00,0x1e,0x78,0x00,0x00,0x0e,0x78,0x00,0x00,0x1e,0x78,0x00,0x00,0x0f,0x70,0x00,0x00,0x0f,0x78,0x00,0x00,0x07,0x70,0x00, 0x00,0x07,0x70,0x00,0x00,0x07,0x38,0x00,0x00,0x03,0x30,0x00,0x00,0x03,0x20,0x00,0x00,0x07,0x30,0x00,0x00,0x05,0x70,0x00,0x00,0x00,0x78,0x00,0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,0x00,0x00,0x0e,0x00,0x00,0x00,0x1f,0x00,0x00,0x00,0x1f,0x00,0x00,0x03,0x3f,0x80,0x00,0x01,0x3f,0x00,0x00,0x01,0xff,0x30,0x00,0x03,0xff,0xc0, 0x00,0x03,0xff,0xc0,0x00,0x03,0xff,0x80,0x00,0x07,0xff,0xe0,0x00,0x07,0xff,0xc0,0x00,0x05,0xff,0xe0,0x00,0x00,0xfc,0xe0,0x00,0x01,0xfc,0xe0,0x00,0x01,0xfc,0x70, 0x00,0x03,0xfc,0x38,0x00,0x03,0xfe,0x70,0x00,0x07,0xfc,0x00,0x00,0x07,0x9e,0x00,0x00,0x0f,0xbc,0x00,0x00,0x0f,0x3e,0x00,0x00,0x07,0x9c,0x00,0x00,0x03,0x9c,0x00, 0x00,0x03,0xb8,0x00,0x00,0x03,0x98,0x00,0x00,0x01,0x98,0x00,0x00,0x02,0x1c,0x00,0x00,0x00,0x36,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x20,0x00,0x00,0x00,0x38,0x00,0x00,0x00,0x1f,0x00,0x00,0x00,0x1f,0x40,0x00,0x00,0x3e,0x80, 0x00,0x01,0xff,0x80,0x00,0x03,0xff,0x80,0x00,0x07,0xff,0xe0,0x00,0x0e,0xff,0xc0,0x00,0x0c,0xff,0x80,0x00,0x1f,0xfe,0x00,0x00,0x13,0xfc,0x00,0x00,0x07,0xfe,0x00, 0x00,0x1f,0xff,0x00,0x00,0x3f,0x9f,0x00,0x00,0x3e,0x0f,0x00,0x00,0x7c,0x0f,0x00,0x00,0x78,0x0f,0x00,0x00,0x78,0x07,0x80,0x00,0x78,0x07,0x40,0x00,0x38,0x07,0x80, 0x00,0x30,0x07,0x00,0x00,0x30,0x01,0x00,0x01,0xf0,0x00,0x00,0x01,0xb0,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 };
 const static uint8_t bmp_fireball_bits[] PROGMEM = { 0x00,0x00,0x01,0x40,0x0a,0xb0,0x0e,0xd0,0x00,0x68,0x53,0xb4,0x0f,0x48,0x27,0x78,0x17,0xa8,0x27,0xf0,0x21,0xd6,0x02,0xf8,0x20,0x48,0x06,0x20,0x01,0x00,0x00,0x00 };
 const static uint8_t bmp_fireball_mask[] PROGMEM = { 0x1f,0x40,0x0f,0xf0,0x3f,0xf8,0x1f,0xfc,0x7f,0xfd,0x7f,0xfc,0x7f,0xfd,0xff,0xfe,0xff,0xff,0xff,0xff,0xff,0xfe,0xff,0xfe,0x3f,0xfe,0x17,0xf8,0x07,0xf4,0x01,0xe0 };
-const static uint8_t bmp_items_bits[] PROGMEM = { 0x1f,0xf8,0x3f,0xfc,0x7f,0xfe,0x7f,0xfe,0x77,0xee,0x3f,0xfc,0x5f,0xfa,0x2f,0xf6,0x53,0xcc,0x3e,0x7e,0x5e,0x7c,0x38,0x1e,0x58,0x1c,0x3e,0x7e,0x5e,0x7e,0x2e,0xfc, 0x00,0x00,0x1f,0xf8,0x3f,0xfc,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x60,0x06,0x60,0x06,0x60,0x06,0x60,0x06,0x7f,0xfe,0x7f,0xfe,0x3f,0xfc,0x1f,0xf8 };
-const static uint8_t bmp_items_mask[] PROGMEM = { 0x1f,0xf8,0x3f,0xfc,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x3f,0xfc, 0x00,0x00,0x1f,0xf8,0x3f,0xfc,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x7f,0xfe,0x3f,0xfc,0x1f,0xf8 };
+const static uint8_t bmp_items_bits[] PROGMEM = {
+  0x00,0x00,0x07,0xe0,0x0c,0x30,0x0c,0x30,0x3f,0xfc,0x60,0x06,0xc1,0x83,0xc1,0x83,
+  0xc7,0xe3,0xc7,0xe3,0xc1,0x83,0xc1,0x83,0x60,0x06,0x3f,0xfc,0x1c,0x38,0x00,0x00,
+  0x00,0x00,0x0f,0xf0,0x18,0x18,0x1f,0xf8,0x10,0x08,0x36,0xcc,0x36,0xcc,0x36,0xcc,
+  0x36,0xcc,0x36,0xcc,0x36,0xcc,0x10,0x08,0x1f,0xf8,0x18,0x18,0x0f,0xf0,0x00,0x00
+};
+const static uint8_t bmp_items_mask[] PROGMEM = {
+  0x00,0x00,0x07,0xe0,0x0f,0xf0,0x0f,0xf0,0x3f,0xfc,0x7f,0xfe,0xff,0xff,0xff,0xff,
+  0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x7f,0xfe,0x3f,0xfc,0x1f,0xf8,0x00,0x00,
+  0x00,0x00,0x0f,0xf0,0x1f,0xf8,0x1f,0xf8,0x1f,0xf8,0x3f,0xfc,0x3f,0xfc,0x3f,0xfc,
+  0x3f,0xfc,0x3f,0xfc,0x3f,0xfc,0x1f,0xf8,0x1f,0xf8,0x1f,0xf8,0x0f,0xf0,0x00,0x00
+};
 
 // ----- Arena -----
-// Both arenas share the original sprites, waves and player state.
+// Both districts share pickups, waves and player state.
 namespace arena {
 bool foundry=true, choosing=false;
 const uint32_t structures[32] PROGMEM={
@@ -1411,50 +1451,53 @@ inline bool solid(int x,int y){
   return foundry && unsigned(y)<32 && unsigned(x)<32 && (structures[y]&(1u<<x));
 }
 
-// A repeating 256-column skyline. The moon moves more slowly than the roofs.
+// Fourteen scanlines of original skyline art per district.
+const uint32_t landmarks[2][14] PROGMEM={
+  {0x00400000u, 0x00e00000u, 0x00a00000u, 0x07ff0000u, 0x08a18000u, 0x1fffc000u, 0x00a20000u, 0x00c20018u, 0x00a200d8u, 0x00c700d8u, 0x00a001fcu, 0x1fe03f04u, 0x11602154u, 0xf5ffed07u},
+  {0x00080000u, 0x00080000u, 0x001c0000u, 0x00630000u, 0x00848000u, 0x01084000u, 0x02102000u, 0x07fff000u, 0x0240a040u, 0x024ca0e0u, 0x1fc0e318u, 0x107ff7fcu, 0xf3209d17u, 0x90268451u}
+};
+
 inline void sky(int heading,int horizon){
   int moon=((98+heading/2+16)&127)-16;
-  display.fillCircle(moon,horizon-17,8,SSD1306_WHITE);
-  display.fillCircle(moon-4,horizon-20,7,SSD1306_BLACK);
+  display.fillCircle(moon,horizon-20,6,WHITE);
+  display.fillCircle(moon-3,horizon-22,5,BLACK);
+  for(int n=0;n<6;n++){
+    int x=(n*43+heading/3)&127;
+    if(abs(x-moon)>7)display.drawPixel(x,2+(n*7)%10,WHITE);
+  }
   for(int x=0;x<128;++x){
-    int u=(x-heading)&255,tower=u/11;
-    int top=horizon-3-((tower*29 ^ (tower>>1))%9);
-    int column=u%11;
-    if(column==2 && (tower&1))top-=5;
-    if(column==3 && (tower&1))top-=4;
-
-    for(int y=top;y<horizon;y++){
-      bool edge=y==top || (column==0 && (tower&2));
-      bool window=y>top+1 && column%3==2 && y%4==0;
-      // Landscape mode maps directly to the OLED pages.
+    int u=(x-heading)&255, district=u&127;
+    int top=horizon-3-((u/8*13 ^ (u/16))%5);
+    int column=u&7;
+    for(int y=horizon-14;y<horizon;y++){
+      bool ink;
+      if(district<32){
+        ink=(landmarks[foundry?0:1][y-(horizon-14)]&(0x80000000u>>district))!=0;
+      }else{
+        ink=y==top || (y>top && column==0) ||
+            (y>top+1 && (column==3 || column==5) && (y&3)==0);
+      }
       byte &cell=display_buf[x+128*(y>>3)];
       byte bit=1u<<(y&7);
-      if(edge||window)cell|=bit;
-      else cell&=~bit;
+      if(ink)cell|=bit;
+      else if(y>=top)cell&=~bit;
     }
   }
 }
 
 inline void title(){
   display.clearDisplay();
-  sky(26,30);
-  display.fillRoundRect(27,1,74,29,5,SSD1306_BLACK);
-  const byte type[4][9]={
-    {124,126,103,99,99,99,103,126,124},
-    {62,127,99,99,99,99,99,127,62},
-    {62,127,99,99,99,99,99,127,62},
-    {99,119,127,107,99,99,99,99,99}
-  };
-  for(int i=0;i<4;i++)calcui::stamp(33+16*i,6,type[i],7,9,2);
-  display.drawLine(31,27,96,27,SSD1306_WHITE);
-  // Both maps are always visible. OK starts the inverted selection.
-  ui::heading(0,34,"CLASSIC");
-  ui::heading(64,34,"FOUNDRY");
-  ui::focus(4+(foundry?64:0),30,56,15);
-  ui::center(32,52,"OK Start");
-  for(int d:{-1,1})for(int i=0;i<3;i++){
-    display.drawLine(64+d*(39+i*5),48,64+d*(45+i*5),61,WHITE);
-  }
+  sky(foundry?7:13,32);
+  display.fillRoundRect(37,1,54,16,3,BLACK);
+  ui::heading(32,5,"ARENA");
+  display.drawLine(45,15,82,15,WHITE);
+  display.drawLine(0,32,127,32,WHITE);
+  ui::heading(0,37,"CLASSIC");
+  ui::heading(64,37,"FOUNDRY");
+  ui::focus(4+(foundry?64:0),34,56,13);
+  ui::center(32,53,"OK Start");
+  ui::arrow(30,56,-1,0);
+  ui::arrow(97,56,1,0);
 }
 
 // Perspective-correct floor. One division per row, then only integer
@@ -2011,7 +2054,7 @@ void drawCalc(int ox) {
 }
 
 void drawRacer(int ox) {
-  arcade::score(ox,arcade::FLAG,rScore,hiRacer);
+  arcade::racerScores(ox,rScore,hiRacer);
   if(rGameOver||paused){
     arcade::road(ox,int(roadOffset));
     arcade::panel(ox,M_RACER,rScore,paused,"CRASH");
@@ -2026,13 +2069,14 @@ void drawRacer(int ox) {
   int x=ox+int(lroundf(rX))+5;
   display.fillRect(x-9,107,18,17,BLACK);
   display.drawBitmap(x-8,108,arcade::coupe,16,15,WHITE);
-  if(!startingRace && !paused && !rGameOver){
-    for(int d:{-1,1}){
-      if(btnState[1]){
-        display.fillRect(x-2+d*5,115,4,3,BLACK);
-        display.fillRect(x-1+d*5,116,3,1,WHITE);
-      }
-      if(btnState[0])display.drawLine(x+d*5,124,x+d*6,127,WHITE);
+  if(!startingRace){
+    if(btnState[1]){
+      display.drawLine(x-6,118,x-3,118,WHITE);
+      display.drawLine(x+2,118,x+5,118,WHITE);
+    }
+    if(btnState[0]){
+      display.drawLine(x-5,124,x-6,127,WHITE);
+      display.drawLine(x+4,124,x+5,127,WHITE);
     }
   }
 }
@@ -2190,58 +2234,82 @@ void drawWifi(int ox) {
 
 void drawTetris(int ox) {
   arcade::score(ox,arcade::BRICKS,tSc,hiTetris);
-  char level[9];
-  snprintf(level,sizeof(level),"L%02d",constrain(1+tSc/50,1,99));
-  ui::label(ox+2,16,level);
-  ui::label(ox+24,16,"NEXT");
-
-  // The preview uses the piece bounds, independent of padding in its mask.
-  int left=4,right=0,top=4,bottom=0;
+  char level[6];
+  snprintf(level,sizeof(level),"LV %02d",constrain(1+tSc/50,1,99));
+  ui::label(ox+2,13,level);
+  // One short bar per cleared row, five rows to advance a level.
+  for(int n=0;n<5;n++){
+    int h=n<(tSc/10)%5?3:1;
+    display.fillRect(ox+2+n*4,23-h,3,h,WHITE);
+  }
+  ui::label(ox+26,15,"NEXT");
   uint16_t next=TET[tNext][0];
+  int left=4,right=0,top=4,bottom=0;
   for(int n=0;n<16;n++)if(next&(0x8000>>n)){
     left=min(left,n%4);right=max(right,n%4);
     top=min(top,n/4);bottom=max(bottom,n/4);
   }
   for(int n=0;n<16;n++)if(next&(0x8000>>n)){
-    int x=ox+50+(n%4)*5-(left+right)*5/2;
-    int y=17+(n/4)*4-(top+bottom)*2;
-    display.fillRect(x,y,4,3,WHITE);
-    display.drawPixel(x,y,BLACK);
+    int x=ox+52+(n%4)*4-(left+right)*2;
+    int y=16+(n/4)*4-(top+bottom)*2;
+    display.fillRect(x,y,3,3,WHITE);
   }
-  // A three-sided well separates play from the next-piece preview.
-  display.drawLine(ox+1,26,ox+1,125,WHITE);
+
+  // The ten 5x4 tiles have a 6x5 pitch and a one-pixel gutter on both sides.
+  display.drawLine(ox,26,ox,125,WHITE);
   display.drawLine(ox+62,26,ox+62,125,WHITE);
-  display.drawLine(ox+2,126,ox+61,126,WHITE);
+  display.drawLine(ox+1,126,ox+61,126,WHITE);
+  for(int y=50;y<125;y+=25){
+    display.drawPixel(ox+1,y,WHITE);
+    display.drawPixel(ox+61,y,WHITE);
+  }
+  if(tDead || paused){
+    arcade::panel(ox,M_TETRIS,tSc,paused);
+    return;
+  }
+
+  // Recessed blocks keep the stack quieter than the connected falling piece.
   static const byte tiles[][4] PROGMEM={
-    {0x70,0xf8,0xf8,0x70},{0xf8,0xb8,0xf8,0x78},
-    {0xf8,0xd8,0xb8,0xf8},{0xf8,0x88,0xa8,0xf8}
+    {0xf8,0x88,0x88,0xf8},{0xf8,0xc8,0x88,0xf8},
+    {0xf8,0x88,0x98,0xf8},{0xf8,0xa8,0x88,0xf8}
   };
   for(int r=0;r<20;r++)for(int c=0;c<10;c++){
     if(!(tBrd[r]&(1<<c)))continue;
     int style=((finish[0][r]>>c)&1)|(((finish[1][r]>>c)&1)<<1);
     display.drawBitmap(ox+2+c*6,26+r*5,tiles[style],5,4,WHITE);
   }
-  if(!tDead){
-    int landing=tY;
-    while(!tCol(tX,landing+1,tRot))++landing;
-    for(int i=0;i<4;i++)for(int j=0;j<4;j++){
-      if(!(TET[tTy][tRot] & (0x8000>>(i*4+j))))continue;
-      int x=ox+2+(tX+j)*6;
-      if(landing>tY && landing+i>=0){
-        int y=26+(landing+i)*5;
-        for(int dx:{0,4})for(int dy:{0,3})display.drawPixel(x+dx,y+dy,WHITE);
-      }
-      if(tY+i>=0)display.drawBitmap(x,26+(tY+i)*5,tiles[tTy&3],5,4,WHITE);
+
+  int landing=tY;
+  while(!tCol(tX,landing+1,tRot))++landing;
+  uint16_t shape=TET[tTy][tRot];
+  for(int n=0;n<16;n++){
+    uint16_t cell=0x8000u>>n;
+    if(!(shape&cell))continue;
+    int x=ox+2+(tX+n%4)*6;
+    if(landing>tY && landing+n/4>=0){
+      int y=26+(landing+n/4)*5;
+      for(int dx:{0,4})for(int dy:{0,3})display.drawPixel(x+dx,y+dy,WHITE);
     }
+    if(tY+n/4<0)continue;
+    int y=26+(tY+n/4)*5;
+    display.fillRect(x,y,5,4,WHITE);
+    if(n%4<3 && (shape&(cell>>1)))display.fillRect(x+5,y+1,1,2,WHITE);
+    if(shape&(cell>>4))display.fillRect(x+1,y+4,3,1,WHITE);
   }
+
+  // A short centre-out sparkle leaves the compacted rows visible.
   uint32_t age=uint32_t(millis())-tFlash;
   if(motion && age<210 && tRows){
     for(int r=0;r<20;r++)if(tRows&(1u<<r)){
-      int pad=30-int(30*(210-age)*(210-age)/44100);
-      display.fillRect(ox+2+pad,26+r*5,60-pad*2,4,WHITE);
+      int radius=age*27/210;
+      for(int side:{-1,1}){
+        int x=ox+31+side*radius;
+        display.fillRect(x-2,27+r*5,5,2,WHITE);
+        display.drawPixel(x,26+r*5,WHITE);
+        display.drawPixel(x,29+r*5,WHITE);
+      }
     }
   }
-  if(tDead||paused)arcade::panel(ox,M_TETRIS,tSc,paused);
 }
 
 void snakeTitle(int ox){
@@ -2677,9 +2745,11 @@ void drawArenaMap(){
       display.drawLine(a,b-1,a,b+1,WHITE);
     }
   }
-  ui::heading(64,4,"PAUSED");
-  ui::caption(64,19,arena::foundry?"FOUNDRY":"CLASSIC");
-  ui::center(64,31,"Wave "+String(current_wave));
+  ui::heading(64,3,"PAUSED");
+  display.drawLine(73,13,118,13,WHITE);
+  ui::caption(64,17,arena::foundry?"FOUNDRY":"CLASSIC");
+  ui::center(64,26,"Wave "+String(current_wave));
+  ui::caption(64,38,"+ MED KIT");
   ui::action(64,46,"Resume",orbit::Play);
 }
 
@@ -3112,8 +3182,15 @@ void loopTetris() {
   }
   if(bp(0)){
     byte rot=(tRot+1)%4;
+    // Lift only enough to clear the floor. Never kick upwards through a stack.
+    int y=tY;
+    uint16_t shape=TET[tTy][rot];
+    for(int r=3;r>=0;r--)if(shape&(0xf000u>>(4*r))){
+      y=min(y,19-r);
+      break;
+    }
     for(int dx:{0,-1,1,-2,2}){
-      if(!tCol(tX+dx,tY,rot)){ tX+=dx; tRot=rot; break; }
+      if(!tCol(tX+dx,y,rot)){ tX+=dx; tY=y; tRot=rot; break; }
     }
   }
   int dropSpeed=btnState[1]?45:max(100,800-90*(tSc/50));
