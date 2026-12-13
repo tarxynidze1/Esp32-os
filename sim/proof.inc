@@ -105,5 +105,33 @@ extern "C" int proof(int page){
   if(page==34){
     clockPage=3;minutesSet=99;remainingMs=2970000;counting=false;drawTime(0);
   }
+  if(page>=35 && page<42){
+    tetrisInit(); tNext=page-35;tTy=(tNext+1)%7;tX=3;tY=10;
+    tSc=(page-35)*10;hiTetris=650;
+    for(int i=14;i<20;i++)tBrd[i]=0x307;
+    tBrd[19]=0x387;
+    drawTetris(0);
+  }
+  if(page==42){
+    tetrisInit();tTy=0;tRot=1;tX=-2;tY=16;drawTetris(0);
+  }
+  if(page==43){
+    tetrisInit();tDead=true;tSc=160;drawTetris(0);
+  }
+  if(page==44 || page==45){
+    display.setRotation(0);
+    arena::foundry=page==45;
+    arena::sky(0,28);
+    for(float &depth:zbuffer)depth=10;
+    for(int i=0;i<2;++i)
+      doomSprite(20+56*i,30,bmp_items_bits,bmp_items_mask,16,16,i,0.75);
+    return 0;
+  }
+  if(page==46){
+    racerInit();startingRace=false;rScore=1250;hiRacer=20260;
+    rObs[0].x=9;rObs[0].y=83;
+    rObs[1].x=45;rObs[1].y=40;
+    drawRacer(0);
+  }
   return 3;
 }

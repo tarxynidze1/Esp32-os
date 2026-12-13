@@ -115,7 +115,25 @@ const path=require('node:path');
           key(4);run(36);key(3);shot('snakePlay');key(4);shot('snakePause');
           key(4);run(80);shot('snakeEnd');
         }
-        if(id===2){key(4);shot('racePause');key(4);run(350);shot('raceEnd')}
+        if(id===2){
+          function playerX(){
+            const pixels=ctx.getImageData(0,122,64,1).data;
+            const points=[];
+            for(let x=3;x<61;x++)if(!!pixels[x*4+3]!==light)points.push(x);
+            return points.reduce((a,b)=>a+b,0)/points.length;
+          }
+          key(4);shot('racePause');key(4);run(350);shot('raceEnd');
+          key(4);shot('raceRetry');
+          if(shots.raceEnd===shots.raceRetry)throw Error('Racer did not retry');
+          const initial=playerX();
+          press(2,true);run(7);press(2,false);run(5);
+          const left=playerX();
+          if(!(left<initial-5))throw Error('Racer did not steer left');
+          press(3,true);run(14);press(3,false);run(5);
+          if(!(playerX()>left+10))throw Error('Racer did not steer right');
+          key(4);shot('raceSteeredPause');run(10);shot('racePauseStable');
+          if(shots.raceSteeredPause!==shots.racePauseStable)throw Error('Racer advanced while paused');
+        }
         if(id===8){
           const box=canvas.getBoundingClientRect();
           if(box.width<290 || Math.abs(box.width-2*box.height)>1)throw Error('Landscape display size');
@@ -136,7 +154,19 @@ const path=require('node:path');
         key(1);
       }
       if(Module._proof){
-        for(let i=0;i<35;i++){window.proofPage=i;run(1);shot('proof'+i)}
+        const previews=new Set();
+        for(let i=0;i<47;i++){
+          window.proofPage=i;run(1);shot('proof'+i);
+          if(i>=35 && i<42){
+            // Compare only the preview, not the changing score or board.
+            const area=ctx.getImageData(45,11,18,14).data;
+            const bits=area.filter((_,k)=>k%4===3);
+            if(bits.filter(Boolean).length!==36)throw Error('Clipped preview '+i);
+            previews.add(bits.join(','));
+          }
+        }
+        if(previews.size!==7)throw Error('Repeated next-piece preview');
+        if(shots.proof44===shots.proof45)throw Error('Both skylines look identical');
         if(shots.proof23!==shots.proof24)throw Error('Masked passwords differ');
       }
       for(const [a,b] of [['delete','confirm'],['set','minutes'],['mouse','rightButton'],

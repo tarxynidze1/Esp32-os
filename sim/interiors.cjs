@@ -98,7 +98,7 @@ const fs=require('node:fs');
       key(1);enter(4);key(1,34);key(2);key(0);key(1,28);home();
       key(1);enter(5);key(4);run(48);key(3);key(4);home();
       key(1);enter(8);
-      travel('Map choice',2,true,31,0,128,-64);
+      travel('Map choice',2,true,35,0,128,-64);
       key(4);run(14);press(0,true);press(1,true);run(9);
       press(0,false);press(1,false);run(9);home();
       key(1);enter(10);

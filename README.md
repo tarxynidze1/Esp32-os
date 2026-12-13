@@ -41,11 +41,11 @@ Up and down select a row. Left and right switch between Tools and Games. Each pa
 - Press select briefly to confirm. Hold it for 600 ms to return to the menu.
 - Clock uses left and right to switch between the clock, stopwatch, manual time entry and a countdown. Up/down switch the clock face, adjust the timer from 1 to 99 minutes or change a time field. Up stores the current lap while the stopwatch runs. Select starts or pauses the stopwatch. Down resets it while stopped. To set local time, use up and down and confirm hours and minutes separately.
 - Calculator has 20 keys in basic mode and 24 in scientific mode. The `ƒx` key switches layouts. Entering `1=` still opens scientific mode. The top row adds square root, square, sine and cosine in radians. AC clears the display and returns to the basic layout. Press up from the top row to see the last five successful calculations in RAM. Up selects older entries, down selects newer ones, left cancels and select recalls a result.
-- Racer starts with select or a steering key. Steer with left/right or the accelerometer. Hold up to accelerate or down to brake. Each car passed scores one point.
+- Racer starts with select or a steering key. Steer with left/right or the accelerometer. Hold up to accelerate or down to brake. Each car passed scores one point. PASSED shows your current count and BEST is your record.
 - Snake starts with any key. Apples collected within five seconds score two points, then one. The bar under the score shows the remaining bonus time.
-- Tetris uses a shuffled bag of seven pieces. Hold left/right to shift repeatedly. Up rotates, down speeds the drop. Four corner dots show each landing cell. A line earns ten points. The level increases every five lines.
+- Tetris uses a shuffled bag of seven pieces. Hold left/right to shift repeatedly. Up rotates, down speeds the drop. Four corner dots show each landing cell. A line earns ten points and fills one of the five level marks. Clearing five advances the level. Near the floor, rotations lift only as far as needed to fit without overlapping the stack.
 - In Racer, Snake and Tetris, tap select to pause, resume or retry.
-- DOOM uses the 128×64 landscape orientation. Left/right switch between the original Classic map and Foundry. Select starts the game. Use up/down to turn and left/right to move. Tap select for the game action. Press up and down together to pause and view the map. Select resumes.
+- DOOM opens the ARENA selector in 128×64 landscape. The dome identifies Classic and the gantry identifies Foundry. Left/right switch between the original Classic map and Foundry. Select starts the game. Use up/down to turn and left/right to move. Tap select for the game action. Press up and down together to pause and view the map. Select resumes.
 - In Math, choose an answer with up or down and press select within 15 seconds. After a mistake the cross marks the answer you chose and the check mark shows the solution. The middle line shows an equivalent calculation. RUN counts consecutive correct answers. The fraction counts correct answers across all attempts since boot.
 - In the mouse app, left cycles sensitivity. Press up and down together while connected to set neutral tilt. ADXL now includes a bubble level. In Notes, right toggles completion.
 - In Wi-Fi, select a network. Left rescans the list. In the keyboard, use the two arrows on the bottom row to switch character pages or X to cancel. The fourth row has backspace on the left and connect on the right. Passwords support up to 63 printable ASCII characters. Open networks connect directly. After a failed connection, select retries the same network and left rescans. A locked network asks for a fresh password.
@@ -76,3 +76,11 @@ After building the simulator, run `node sim/motion.cjs frames` to capture a sequ
 Run `node sim/interiors.cjs` to navigate all 11 apps in Chromium. Pass an output directory to capture every frame at 28 ms intervals. The test samples the actual OLED pixels for list, keypad, dialog and map movement. It checks immediate reversals in Calculator, Notes, Wi-Fi and Math.
 
 For boundary cases build with `PROOF=1 ./sim/build.sh`, then run `node sim/smoke.cjs specimens`. The extra screens include a full editor, a four-digit score, an exponential result, a network timeout and two different 63-character passwords that must render identically. Rebuild with `./sim/build.sh` to omit the test fixtures from the standalone HTML.
+
+### Game screens
+
+![Racer, Tetris and the landscape arena captured from the simulator](docs/games.png)
+
+The original sketch shares graphics data with [Doom Nano by David Ruiz](https://github.com/daveruiz/doom-nano/tree/234640478b38f16558b34b543ef6ff14b72e3fb2). The upstream README credits third-party sprites. The new skyline landmarks, case and pack artwork are drawn directly in this project.
+
+With a PROOF simulator build, the smoke test captures the seven block previews, a floor rotation position, a game-over screen, the two skylines with the new pickups and a high-score race (pages 35–46).

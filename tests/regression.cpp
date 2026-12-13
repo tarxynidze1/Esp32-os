@@ -197,6 +197,26 @@ int main() {
   tetrisInit();tTy=0;tRot=1;tX=-2;tY=3;
   btnJustPressed[0]=true;loopTetris();btnJustPressed[0]=false;
   assert(tRot==2 && tX==0 && !tCol(tX,tY,tRot));
+  // At the floor a horizontal bar can turn, but cannot overwrite a stack.
+  tetrisInit(); tTy=0;tX=3;tY=18;tRot=0;
+  btnJustPressed[0]=true;
+  tBrd[16]=0x3ff;
+  loopTetris();
+  assert(tRot==0 && tY==18);
+  tBrd[16]=0;
+  loopTetris();btnJustPressed[0]=false;
+  assert(tRot==1 && tY==16 && !tCol(tX,tY,tRot));
+  // Try every legal placement on an empty board, including both walls.
+  tetrisInit();
+  for(int piece=0;piece<7;piece++)for(int rot=0;rot<4;rot++)
+    for(int col=-3;col<10;col++){
+      tTy=piece;tRot=rot;tX=col;tY=0;
+      if(tCol(tX,tY,tRot))continue;
+      while(!tCol(tX,tY+1,tRot))++tY;
+      int oldY=tY;
+      btnJustPressed[0]=true;loopTetris();btnJustPressed[0]=false;
+      assert(!tCol(tX,tY,tRot) && tY<=oldY && oldY-tY<=2);
+    }
   tetrisInit(); tTy=0;tX=3;tY=18;tRot=0;tBrd[19]=0x387;
   tBrd[18]=finish[1][18]=1;
   tMerge();
