@@ -66,7 +66,7 @@ const path=require('node:path');
         if(id===3){shot('scan');run(24)}
         if(id===2){shot('start');key(4);run(36);shot('raceFar');run(19)}
         shot('app'+id);
-        if(id===0){key(0);shot('digital');key(3);key(4);shot('chrono');key(0);shot('lap');key(4);key(3);shot('set');key(4);shot('minutes');key(3);shot('timer');key(4);run(32);shot('counting');key(4)}
+        if(id===0){key(0);shot('digital');key(3);key(4);shot('chrono');key(0);shot('lap');key(4);key(3);shot('set');key(4);shot('minutes');key(3);shot('timer');key(4);run(32);shot('counting');key(4);shot('timerPaused')}
         if(id===1){
           checkKeys(5);
           key(4);key(1);key(1);key(1);key(2);key(4);key(3);
@@ -100,12 +100,26 @@ const path=require('node:path');
           }
           typeNote('ideas','noteTitle');
           typeNote('draw a new clock face','noteBody');
-          key(3);run(48);shot('done');key(4);shot('actions');
+          shot('saved');key(3);
+          // The save notice can change the heading, never cover the two shortcuts.
+          const footer=()=>ctx.getImageData(0,106,64,22).data.join(',');
+          const withNotice=footer();
+          run(48);shot('done');
+          if(withNotice!==footer())throw Error('Note confirmation obscures shortcuts');
+          key(4);shot('actions');
           key(1);key(1);key(4);shot('read');key(2);key(1);key(4);shot('delete');key(3);shot('confirm');key(2);key(4);shot('cancelled');
         }
         if(id===3){key(4);shot('password');key(4);key(3);key(4);key(2);shot('masked');key(0);key(4);shot('symbols');key(3);key(4);
           key(1);key(4);shot('network')}
-        if(id===6){$('#ble').checked=true;run(10);shot('mouse');press(3,true);run(4);shot('rightButton');press(3,false);run(3);key(2);shot('speed');$('#ble').checked=false}
+        if(id===6){
+          $('#ble').checked=true;run(10);shot('mouse');
+          for(const [button,name] of [[3,'rightButton'],[4,'leftButton'],[0,'scrollUp'],[1,'scrollDown']]){
+            press(button,true);run(4);shot(name);press(button,false);run(3);
+          }
+          if(new Set(['mouse','leftButton','rightButton','scrollUp','scrollDown'].map(k=>shots[k])).size!==5)
+            throw Error('Indistinguishable mouse controls');
+          key(2);shot('speed');$('#ble').checked=false;
+        }
         if(id===7){key(4);shot('cube');$('#ax').value=-60;$('#ay').value=110;run(16);shot('rotated');$('#ax').value=$('#ay').value=0;key(4);key(1);key(4);shot('balls');key(4);key(1);key(4);shot('level');$('#ax').value=120;$('#ay').value=-80;run(16);shot('tilted');$('#ax').value=$('#ay').value=0;$('#sensor').checked=false;run(12);shot('missing');$('#sensor').checked=true}
         if(id===10){
           key(1);shot('answer');run(480);shot('solution');
