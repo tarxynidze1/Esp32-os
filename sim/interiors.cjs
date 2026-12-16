@@ -10,7 +10,7 @@ const fs=require('node:fs');
     await page.evaluate(()=>window.requestAnimationFrame=()=>0);
     await page.setContent(fs.readFileSync(__dirname+'/pocket.html','utf8'));
     await page.waitForFunction(()=>ready,null,{polling:50});
-    const result=await page.evaluate(record=>{
+    const result=await page.evaluate(({record,paper})=>{
       const frames=[],traces={},chapters=[];
       let frame=0;
       function run(n){
@@ -27,13 +27,14 @@ const fs=require('node:fs');
         if(screenId!==id)throw Error('Launch '+id+' got '+screenId);
         chapters.push([frame,id]);
       }
-      // Find the longest white run on a scanline through the highlight.
+      // The highlight is dark on Paper, except on the landscape display.
       function position(horizontal,fixed,lo,hi){
         const {data}=ctx.getImageData(0,0,canvas.width,canvas.height);
         let best=0,at=-1,span=0;
         for(let i=lo;i<hi;i++){
           let index=horizontal?fixed*canvas.width+i:i*canvas.width+fixed;
-          span=data[4*index+3]?span+1:0;
+          const ink=(data[4*index+3]!==0)!==(paper && canvas.width===64);
+          span=ink?span+1:0;
           if(span>best){best=span;at=i-span+1}
         }
         return at;
@@ -61,6 +62,7 @@ const fs=require('node:fs');
            trace.slice(4).some(x=>x!==trace[0]))throw Error(name+' reversal: '+trace);
       }
       run(32);
+      if(paper){key(4,24);key(0);key(0);key(4);key(2)}
       enter(0);key(0);key(3);key(4);run(18);key(0);key(4);key(3);key(4);
       key(3);key(4);run(12);home();
       key(1);enter(1);
@@ -108,7 +110,7 @@ const fs=require('node:fs');
       travel('Math answers',1,false,3,46,124,19);
       key(1);key(4);run(16);
       return {traces,frames,chapters,frame};
-    },!!process.argv[2]);
+    },{record:!!process.argv[2],paper:process.env.PAPER==='1'});
     console.log(JSON.stringify(result.traces,null,0));
     console.log(result.frame+' frames at 28 ms. '+result.chapters.length+' apps.');
     if(process.argv[2]){

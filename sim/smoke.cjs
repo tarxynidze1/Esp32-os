@@ -52,7 +52,10 @@ const path=require('node:path');
       }
       run(10);shot('boot');run(16);shot('home');
       key(4,22);shot('settings');key(0);key(4);shot('system');key(2);
-      key(0);key(4);shot('paper');if(!light)key(4);key(2);
+      key(0);key(4);shot('paper');
+      // Match the refresh count across palettes, including cursor blink.
+      if(!light)key(4);else run(18);
+      key(2);
       key(4,22);key(1);key(1);key(1);
       for(const style of ['list','grid','orbit']){
         key(4);key(2);shot(style);key(4,22);key(1);key(1);key(1);
@@ -73,9 +76,24 @@ const path=require('node:path');
           key(1);key(1);key(4);key(0);key(0);key(2);key(2);key(4);
           shot('result');key(1);key(3);key(4);shot('scientific');
           checkKeys(6);
-          // Square the result and take the root. Recall the middle row.
-          key(2);key(2);key(4);key(2);key(4);key(0);shot('history');
-          key(0);shot('recall');key(4);shot('recalled');
+          // fx stays focused on the bottom row. Wrap down to the functions,
+          // square 14, take the root, then recall 196 from the middle row.
+          const value=()=>ctx.getImageData(0,9,64,16).data.join(',');
+          const original=value();
+          key(1);key(2);key(2);key(4);
+          const squared=value();shot('squared');
+          key(2);key(4);
+          if(original===squared || value()!==original)throw Error('Square/root round trip failed');
+          key(0);shot('history');
+          const focusRow=()=>{
+            const alpha=ctx.getImageData(1,0,1,128).data;
+            return [23,54,85].map(y=>(alpha[y*4+3]!==0)!==light).join();
+          };
+          if(focusRow()!=='false,false,true')throw Error('Latest answer not selected');
+          key(0);shot('recall');
+          if(focusRow()!=='false,true,false')throw Error('Middle answer not selected');
+          key(4);shot('recalled');checkKeys(6);
+          if(value()!==squared)throw Error('Recalled answer differs from selected result');
         }
         if(id===9){
           key(4);shot('editor');
@@ -99,7 +117,12 @@ const path=require('node:path');
             }
           }
           typeNote('ideas','noteTitle');
-          typeNote('draw a new clock face','noteBody');
+          $('#fault').checked=true;
+          typeNote('draw a new clock face','noteBody');shot('saveFailed');
+          const draft=()=>ctx.getImageData(0,11,64,116).data.join(',');
+          const before=draft();run(25);
+          if(draft()!==before)throw Error('Failed save lost draft or selection');
+          $('#fault').checked=false;key(4);
           shot('saved');key(3);
           // The save notice can change the heading, never cover the two shortcuts.
           const footer=()=>ctx.getImageData(0,106,64,22).data.join(',');
@@ -109,8 +132,32 @@ const path=require('node:path');
           key(4);shot('actions');
           key(1);key(1);key(4);shot('read');key(2);key(1);key(4);shot('delete');key(3);shot('confirm');key(2);key(4);shot('cancelled');
         }
-        if(id===3){key(4);shot('password');key(4);key(3);key(4);key(2);shot('masked');key(0);key(4);shot('symbols');key(3);key(4);
-          key(1);key(4);shot('network')}
+        if(id===3){
+          key(4);shot('password');key(4);key(3);key(4);key(2);shot('masked');
+          key(0);key(4);shot('symbols');key(3);key(4);
+          key(1);key(4);shot('network');
+          const scan=(scene,k=2)=>{$('#networks').value=scene;key(k);run(32)};
+          // Both names use all 32 bytes. Only the last digit changes.
+          const detail=y=>ctx.getImageData(0,y,64,34).data.join(',');
+          scan(1,4);shot('ssid1');const first=detail(71);
+          key(1);shot('ssid2');const second=detail(71);
+          if(first===second)throw Error('SSID suffix missing in details');
+          key(1);shot('cyrillic');key(1);shot('cyrillicNext');
+          key(0);key(0);
+          if(detail(71)!==second)throw Error('Wrong SSID after reversing across pages');
+          key(4);shot('ssidOnline');
+          if(detail(20)!==second)throw Error('Online SSID differs from selection');
+          scan(2,4);shot('emptyScan');
+          scan(3,4);shot('scanError');
+          scan(4,4);key(1);key(4);run(230);shot('joining');
+          run(280);shot('timeout');
+          $('#networks').value=0;key(4);shot('retried');
+          if(shots.retried!==shots.network)throw Error('Retry switched networks');
+          $('#networks').value=5;run(15);shot('linkLost');
+          if(new Set(['emptyScan','scanError','joining','timeout','linkLost','retried']
+             .map(k=>shots[k])).size!==6)throw Error('Missing Wi-Fi status');
+          $('#networks').value=0;
+        }
         if(id===6){
           $('#ble').checked=true;run(10);shot('mouse');
           for(const [button,name] of [[3,'rightButton'],[4,'leftButton'],[0,'scrollUp'],[1,'scrollDown']]){
@@ -118,16 +165,53 @@ const path=require('node:path');
           }
           if(new Set(['mouse','leftButton','rightButton','scrollUp','scrollDown'].map(k=>shots[k])).size!==5)
             throw Error('Indistinguishable mouse controls');
+          press(4,true);run(3);press(2,true);run(3);press(2,false);run(20);
+          if(screenId!==6)throw Error('Drag exited the mouse app');
+          shot('mouseDrag');press(4,false);run(4);
+          press(0,true);press(1,true);run(5);shot('mouseZero');
+          press(0,false);press(1,false);run(40);
+          $('#sensor').checked=false;run(5);shot('mouseNoTilt');
+          $('#sensor').checked=true;run(5);shot('mouseRecovered');
+          if(shots.mouseRecovered!==shots.mouse || shots.mouseZero===shots.mouse ||
+             shots.mouseDrag===shots.leftButton || shots.mouseNoTilt===shots.mouse)
+            throw Error('Wrong drag, calibration or sensor status');
           key(2);shot('speed');$('#ble').checked=false;
         }
-        if(id===7){key(4);shot('cube');$('#ax').value=-60;$('#ay').value=110;run(16);shot('rotated');$('#ax').value=$('#ay').value=0;key(4);key(1);key(4);shot('balls');key(4);key(1);key(4);shot('level');$('#ax').value=120;$('#ay').value=-80;run(16);shot('tilted');$('#ax').value=$('#ay').value=0;$('#sensor').checked=false;run(12);shot('missing');$('#sensor').checked=true}
+        if(id===7){
+          key(4);shot('cube');
+          $('#ax').value=-60;$('#ay').value=110;run(16);shot('rotated');
+          $('#ax').value=$('#ay').value=0;key(4);key(1);key(4);shot('balls');
+          $('#ax').value=170;$('#ay').value=-150;run(36);shot('roll');
+          if(shots.balls===shots.roll)throw Error('Stationary balls under tilt');
+          $('#ax').value=$('#ay').value=0;
+          key(4);key(1);key(4);shot('level');
+          $('#ax').value=120;$('#ay').value=-80;run(16);shot('tilted');
+          press(0,true);press(1,true);run(4);shot('zeroLevel');
+          press(0,false);press(1,false);run(40);shot('calibrated');
+          if(shots.level!==shots.calibrated || shots.tilted===shots.level)
+            throw Error('Level did not return to neutral after calibration');
+          $('#sensor').checked=false;run(12);shot('missing');
+          $('#sensor').checked=true;run(6);shot('sensorRecovered');
+          if(shots.sensorRecovered!==shots.level)throw Error('Stale reading on recovery');
+          $('#ax').value=$('#ay').value=0;
+        }
         if(id===10){
           key(1);shot('answer');run(480);shot('solution');
           key(4);key(4);shot('attempt');
         }
         if(id===5){
           key(4);run(36);key(3);shot('snakePlay');key(4);shot('snakePause');
+          key(2);run(165);shot('snakePauseStable');
+          if(shots.snakePlay===shots.snakePause || shots.snakePause!==shots.snakePauseStable)
+            throw Error('Snake failed to freeze during pause');
           key(4);run(80);shot('snakeEnd');
+          // Retry in one tap. Turn twice before the first movement tick.
+          press(4,true);run(3);press(4,false);run(1);
+          press(2,true);run(1);press(2,false);run(1);
+          press(1,true);run(1);press(1,false);run(18);shot('snakeCorner');
+          const point=(x,y)=>!!ctx.getImageData(x,y,1,1).data[3]!==light;
+          if(!point(27,83) || point(23,79) || point(31,75))
+            throw Error('Snake missed rapid left/down after Retry');
         }
         if(id===2){
           function playerX(){
@@ -154,40 +238,54 @@ const path=require('node:path');
           key(3);shot('classicTitle');key(4);shot('classic');
           key(4,22);key(4);key(2);key(4);shot('foundry');
           if(canvas.width!==128 || canvas.height!==64)throw Error('Landscape lost after reopening DOOM');
-          press(0,true);press(1,true);run(6);press(0,false);press(1,false);run(5);
-          shot('map');key(4);run(115);shot('wave');
+          press(0,true);press(1,true);run(6);shot('map');
+          press(3,true);run(100);press(3,false);run(5);shot('mapStill');
+          if(shots.map!==shots.mapStill)throw Error('Pause map changed while paused');
+          key(4);shot('mapResume');
+          if(shots.map===shots.mapResume)throw Error('Pause chord triggered twice');
+          press(0,false);press(1,false);run(115);shot('wave');
           press(3,true);run(12);press(3,false);run(7);shot('passage');
           key(0);shot('turn');
         }
         if(id===4){
-          key(2,18);key(1,40);key(3,18);key(1,40);key(0);key(1,38);
+          // Measure the first falling piece, excluding the walls and ghost.
+          function piece(){
+            const data=ctx.getImageData(0,26,64,50).data;
+            let left=64,top=50;
+            for(let y=0;y<50;y++)for(let x=2;x<61;x++){
+              if(!!data[(x+y*64)*4+3]===light)continue;
+              left=Math.min(left,x);top=Math.min(top,y);
+            }
+            if(left===64)throw Error('Missing falling piece');
+            return {left,top};
+          }
+          const first=piece();
+          press(2,true);run(1);
+          if(piece().left!==first.left-6)throw Error('Block did not move left');
+          press(3,true);run(1);press(2,false);run(1);press(3,false);run(2);
+          if(piece().left!==first.left)throw Error('Lost block reversal');
+          press(1,true);run(1);press(1,false);run(2);
+          if(piece().top!==first.top+5)throw Error('Soft drop was not one row');
+          shot('blockTap');key(4);shot('blockPaused');
+          press(3,true);press(1,true);run(36);shot('blockStill');
+          if(shots.blockPaused!==shots.blockStill)throw Error('Unstable block pause');
+          key(4);shot('blockResume');press(3,false);press(1,false);run(1);
+          if(shots.blockTap!==shots.blockResume)throw Error('Block advanced in pause');
+          key(2,18);
+          if(piece().left!==2)throw Error('Block did not repeat to wall');
+          key(1,40);key(3,18);key(1,40);key(0);key(1,38);
           shot('stack');key(4);shot('pause');
         }
         key(4,22);
         if(screenId!==-1) throw Error('Exit failed for '+id);
+        if(canvas.width!==64 || canvas.height!==128)
+          throw Error('Portrait not restored on exit from '+id);
         key(1);
-      }
-      if(Module._proof){
-        const previews=new Set();
-        for(let i=0;i<47;i++){
-          window.proofPage=i;run(1);shot('proof'+i);
-          if(i>=35 && i<42){
-            // Compare only the preview, not the changing score or board.
-            const area=ctx.getImageData(45,11,18,14).data;
-            const bits=area.filter((_,k)=>k%4===3);
-            if(bits.filter(Boolean).length!==36)throw Error('Clipped preview '+i);
-            previews.add(bits.join(','));
-          }
-        }
-        if(previews.size!==7)throw Error('Repeated next-piece preview');
-        if(shots.proof44===shots.proof45)throw Error('Both skylines look identical');
-        if(shots.proof23!==shots.proof24)throw Error('Masked passwords differ');
       }
       for(const [a,b] of [['delete','confirm'],['set','minutes'],['mouse','rightButton'],
                         ['password','masked'],['cube','rotated'],['timer','counting']]){
         if(shots[a]===shots[b])throw Error('No visible response: '+b);
       }
-      window.proofPage=null;
       return shots;
     },!!process.env.PAPER);
     await page.locator('[data-k="4"]').tap();
@@ -210,6 +308,34 @@ const path=require('node:path');
         document.querySelector('.pad').getBoundingClientRect().bottom>innerHeight))
         throw Error('Device overflow at '+width);
     }
+    // Diagnostic fixtures can mutate game state. Capture them only after
+    // normal navigation, gestures and return-to-menu checks are finished.
+    Object.assign(shots,await page.evaluate(light=>{
+      const shots={};
+      if(Module._proof){
+        const previews=new Set();
+        for(let i=0;i<Module._proofCount();i++){
+          window.proofPage=i;
+          draw(last+32);
+          const data=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+          if(!data.some(x=>x))throw Error('Empty fixture '+i);
+          shots['proof'+i]=canvas.toDataURL().split(',')[1];
+          if(i>=35 && i<42){
+            // Compare only the preview, not the changing score or board.
+            const area=ctx.getImageData(45,11,18,14).data;
+            const bits=area.filter((_,k)=>k%4===3);
+            if(bits.filter(alpha=>!!alpha!==light).length!==36)
+              throw Error('Wrong palette or clipped preview '+i);
+            previews.add(bits.join(','));
+          }
+        }
+        if(previews.size!==7)throw Error('Repeated next-piece preview');
+        if(shots.proof44===shots.proof45)throw Error('Both skylines look identical');
+        if(shots.proof23!==shots.proof24)throw Error('Masked passwords differ');
+      }
+      window.proofPage=null;
+      return shots;
+    },!!process.env.PAPER));
     if(errors.length)throw Error(errors.join('\n'));
     if(process.argv[2]){
       fs.mkdirSync(process.argv[2],{recursive:true});

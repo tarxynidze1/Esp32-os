@@ -1,4 +1,5 @@
 // Optional framebuffer specimen pages. Never linked into the device.
+extern "C" int proofCount(){return 74;}
 extern "C" int proof(int page){
   display.clearDisplay();
   display.setRotation(3);
@@ -33,6 +34,7 @@ extern "C" int proof(int page){
     strcpy(notes[0].title,"Project");strcpy(notes[0].text,"test the screen and save a note");
     nSel=0;nSt=N_LOOK;drawNotes(0);
   }else if(page==14){
+    wCt=1;wSel=0;wNet[0].ssid="Library";
     wSt=W_FAILED;wifiError="Timed out";drawWifi(0);
   }else if(page==15){
     wSt=W_KEYBOARD;strcpy(wPwd,"example");drawWifi(0);
@@ -133,5 +135,72 @@ extern "C" int proof(int page){
     rObs[1].x=45;rObs[1].y=40;
     drawRacer(0);
   }
+  if(page==47){
+    clockPage=1;stopRunning=false;stopElapsed=UINT32_MAX;lapMs=UINT32_MAX-7;
+    drawTime(0);
+  }
+  if(page>=48 && page<=53){
+    cClear();historyPos=-1;cEng=page!=48;cMaxRows=cEng?6:5;
+    auto enter=[](const char* s){while(*s)cKey(*s++);};
+    if(page==48)enter("n123456789012");
+    if(page==49)enter("9nR");
+    if(page==50)enter("999999999999^^^^^");
+    if(page>=51){
+      cFormat(-1.23456789e-102);cKey('*');
+      cFormat(-1.23456789e+102);cCalc();
+      if(page==52)historyPos=0;
+      if(page==53){cFormat(-1.23456789e-102);cKey('/');enter("n0000000000=");}
+    }
+    drawCalc(0);
+  }
+  if(page>=54 && page<=58){
+    strcpy(notes[0].title,"sketchbook9");
+    strcpy(notes[0].text,"a bbbbbbbbb c ddddddddd e fffff");
+    notes[0].isTicked=true;
+    const NoteState views[]={N_LIST,N_ACTION,N_LOOK,N_DEL,N_LOOK};
+    nSel=0;nActSel=page==55?3:0;nSt=views[page-54];noteSaveError=false;
+    if(page==58)notes[0].text[0]=0;
+    drawNotes(0);
+  }
+  if(page==59 || page==60){
+    racerInit();rScore=INT_MAX-1;hiRacer=INT_MAX;
+    startingRace=false;paused=page==60;drawRacer(0);paused=false;
+  }
+  if(page==61 || page==62){
+    tetrisInit();tSc=2147483640;hiTetris=INT_MAX;tY=8;tDead=page==62;
+    drawTetris(0);
+  }
+  if(page==63 || page==64){
+    snakeInit();snakeReady=false;snkScore=INT_MAX-1;hiSnake=INT_MAX;
+    snkDead=page==64;drawSnake(0);
+  }
+  if(page>=65 && page<=67){
+    mgLevel=INT_MAX-2;correct=INT_MAX-1;attempts=INT_MAX;hiMath=INT_MAX;
+    mgSt=page==67?MG_OVER:MG_PLAY;mgStartTime=tick-(page==65?150:800);
+    mgOpStr="98x98";mgAns=9604;mathTimedOut=false;mgSel=2;
+    mgOpts[0]=9604;mgOpts[1]=9624;mgOpts[2]=9584;mgOpts[3]=9608;
+    drawMath(0);
+  }
+  if(page==68){
+    sensorReady=true;adxlSt=ADXL_CUBE;
+    adxlX=-32768;adxlY=32767;adxlZ=-1024;drawADXL(0);
+  }
+  if(page==69){
+    wCt=1;wSel=0;wNet[0].ssid="";wSt=W_LIST;drawWifi(0);
+  }
+  if(page>=70 && page<=72){
+    display.setRotation(0);
+    arena::choosing=false;arena::foundry=true;doomInit();
+    current_wave=hiDoom=INT_MAX;player.ammo=INT_MAX;
+    if(page==72)player.health=0;
+    tick+=32;
+    if(page==71)drawArenaMap();
+    else runDoomFrame();
+    return 0;
+  }
+  if(page==73){
+    clockPage=1;stopRunning=false;stopElapsed=6000000;lapMs=5999910;drawTime(0);
+  }
+  applyPalette(false);
   return 3;
 }

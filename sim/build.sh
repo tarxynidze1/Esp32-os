@@ -11,7 +11,8 @@ for name in Arduino Print Adafruit_I2CDevice Adafruit_SPIDevice Wire Adafruit_SS
 done
 em++ -std=c++14 -DSIM_DISPLAY -DARDUINO=10819 -I"$tmp" -I"$gfx" ${PROOF:+-DPROOF} board.cpp -Oz --no-entry \
   -sSINGLE_FILE=1 -sENVIRONMENT=web -sEXPORTED_RUNTIME_METHODS=HEAPU8 \
-  -sEXPORTED_FUNCTIONS=_initBoard,_frame,_pixels,_currentApp${PROOF:+,_proof} -o "$tmp/board.js"
+  -sMODULARIZE=1 -sEXPORT_NAME=createPocketBoard \
+  -sEXPORTED_FUNCTIONS=_initBoard,_frame,_pixels,_currentApp,_stored,_cancelInput${PROOF:+,_proof,_proofCount} -o "$tmp/board.js"
 python3 - "$tmp/board.js" "$gfx/Adafruit_GFX.cpp" <<'PY'
 import sys, json
 from pathlib import Path

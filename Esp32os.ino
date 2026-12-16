@@ -1,5 +1,5 @@
 /*
-  TRXN Pocket OS  |  ESP32-C3 SuperMini  |  main 7935dc7
+  TRXN Pocket OS  |  ESP32-C3 SuperMini  |  SSD1306
   Весь проект в одном скетче. Откройте его в Arduino IDE.
   Плата ESP32C3 Dev Module, 160 MHz, Flash Size 4MB.
   Partition Scheme — Huge APP (3MB No OTA/1MB SPIFFS).
@@ -23,6 +23,7 @@
 #include <sys/time.h>
 #include <esp_sntp.h>
 #include <atomic>
+#include <climits>
 #include <cstddef>
 
 #include <BLESecurity.h>
@@ -56,6 +57,7 @@ struct Entity { uint16_t uid; uint8_t type; double x, y; uint8_t state; int heal
 #define MAX_NOTES 5
 enum NoteState { N_LIST, N_ACTION, N_EDIT_TITLE, N_EDIT_TEXT, N_DEL, N_LOOK };
 struct Note { char title[12]; char text[32]; bool isTicked; bool inUse; };
+static_assert(sizeof(Note)==46 && sizeof(int)==4,"Unexpected EEPROM record size");
 
 namespace arcade { enum Badge { FLAG, BRICKS, FRUIT, BOLT }; }
 enum MathState { MG_PLAY, MG_OVER, MG_WIN };
@@ -71,7 +73,7 @@ void loopMenu(); void loopTime(); void loopCalc(); void loopRacer(); void loopWi
 void loopTetris(); void loopSnake(); void loopBLE(); void loopADXL();
 void updateRacer(); void updateBalls();
 void loopDoom(); void runDoomFrame(); void doomInit(); void notesInit(); void mathInit(); void mathGenerate();
-void loopNotes(); void loopMath(); void saveNotes();
+void loopNotes(); void loopMath(); bool saveNote(const Note& entry);
 void printRight(const String& text, int x, int y);
 void handleRoot(); void handleSetTime();
 
@@ -120,7 +122,7 @@ inline void center(int ox, int y, const String& s) {
   ui::text(ox + (64 - 6 * (int)s.length()) / 2, y, s);
 }
 
-// Invert the finished pixels so text stays legible while the cursor slides.
+// Invert completed glyphs. The focus always follows the discrete selection.
 inline void focus(int x, int y, int w, int h) {
   display.fillRoundRect(x, y, w, h, 3, SSD1306_INVERSE);
 }
@@ -361,7 +363,7 @@ inline void legend(int x,int y,char code){
   }
 }
 
-// Draw the moving fill over the legends first, then outline every key.
+// Invert the selected legend first, then outline the remaining keys.
 // This keeps a continuous silhouette even on the selected key's corners.
 inline void highlight(int x,int y,bool pressed){
   if(pressed)ui::focus(x,y+1,size,size-2);
@@ -497,12 +499,26 @@ inline void value(int ox,int bottom,int maxScale,const char* s){
   const char *exp=strchr(s,'e');
   if(!exp)exp=strchr(s,'E');
   int count=exp?int(exp-s):int(strlen(s));
+  if(exp && count<=5){
+    // Keep a short mantissa large and set its exponent on the same line.
+    char mantissa[6];
+    memcpy(mantissa,s,count);
+    mantissa[count]=0;
+    readout(ox+58-4*int(strlen(exp)),bottom-2,mantissa,true);
+    expression(ox+62,bottom-14,exp,5);
+    return;
+  }
   if(exp || count>8){
+    bool fullNegative=count==13 && *s=='-';
+    if(fullNegative){
+      display.fillRect(ox+1,bottom-8,2,2,WHITE);
+      s++;count--;
+    }
     bool thin=count>12;
     int pitch=thin?4:5;
     int base=exp?bottom-7:bottom-2;
     int height=(exp && maxScale==2)?7:(thin?9:11);
-    int x=ox+63-count*pitch;
+    int x=ox+63-count*pitch+fullNegative;
     for(int i=0;i<count;i++,x+=pitch){
       char c=s[i];
       if(c=='.'){display.fillRect(x,base-2,2,2,WHITE);continue;}
@@ -520,9 +536,59 @@ inline void value(int ox,int bottom,int maxScale,const char* s){
   readout(ox+62,bottom-2,s,true);
 }
 
-inline void recall(int x,int y){
-  static const byte clock[] PROGMEM={0x1c,0x22,0x49,0x4d,0x41,0x22,0x1c};
-  stamp(x,y,clock,7,7);
+// A taller result line separates the answer from the 3x5 expression.
+inline void answer(int right,int bottom,const char* s){
+  if(strlen(s)<=12 && !strchr(s,'e') && !strchr(s,'E')){
+    readout(right,bottom,s,false);
+    return;
+  }
+  const char alphabet[]="0123456789+-*/.e";
+  int x=right+1-4*int(strlen(s));
+  for(;*s;s++,x+=4){
+    const char* p=strchr(alphabet,*s=='E'?'e':*s);
+    if(!p)continue;
+    const byte rows[]={0,1,1,2,3,3,4};
+    for(int i=0;i<7;i++)stamp(x,bottom-7+i,small[p-alphabet]+rows[i],3,1);
+  }
+}
+
+// Both operands fit on two 3x5 lines, even with Motion off. Keep the
+// exponent sign with its number when looking for the binary operator.
+inline int formulaBreak(const char* s){
+  if(strlen(s)<=15)return 0;
+  if(*s=='S' || *s=='C')return 3;
+  if(*s=='v')return 0;
+  for(int i=1;i<=15 && s[i+1];i++){
+    if(strchr("+-*/",s[i]) && s[i-1]!='e' && s[i-1]!='E')
+      return i<15 ? i+1 : i;
+  }
+  return 0;
+}
+inline bool formula(int ox,int y,const char* s,bool left){
+  int split=formulaBreak(s);
+  if(left && !split)y+=3;
+  if(split){
+    char first[16];
+    memcpy(first,s,split);
+    first[split]=0;
+    expression(ox+(left?2+4*split:62),y,first,15);
+    s+=split;
+    y+=7;
+  }
+  int n=strlen(s);
+  const char* dot=strchr(s,'.');
+  if(n==16 && dot){
+    // A full 15-character operand plus an operator. Give the point a
+    // two-pixel advance instead of four so the line has a clear margin.
+    int before=dot-s;
+    char first[16];
+    memcpy(first,s,before);
+    first[before]=0;
+    expression(ox+4*before,y,first,15);
+    display.drawPixel(ox+4*before+1,y+4,WHITE);
+    expression(ox+62,y,dot+1,15);
+  }else expression(ox+(n==16?63:left?2+4*n:62),y,s,16);
+  return split!=0;
 }
 }
 
@@ -532,7 +598,7 @@ const byte micro[][5] PROGMEM={
   {2,5,7,5,5},{6,5,6,5,6},{3,4,4,4,3},{6,5,5,5,6},
   {7,4,6,4,7},{7,4,6,4,4},{3,4,5,5,3},{5,5,7,5,5},
   {7,2,2,2,7},{1,1,1,5,2},{5,5,6,5,5},{4,4,4,4,7},
-  {5,7,7,5,5},{5,7,7,7,5},{2,5,5,5,2},{6,5,6,4,4},
+  {5,7,5,5,5},{5,5,7,7,5},{2,5,5,5,2},{6,5,6,4,4},
   {2,5,5,7,3},{6,5,6,5,5},{3,4,2,1,6},{7,2,2,2,2},
   {5,5,5,5,7},{5,5,5,5,2},{5,5,7,7,5},{5,5,2,5,5},
   {5,5,2,2,2},{7,1,2,4,7},
@@ -549,6 +615,11 @@ inline void label(int x,int y,const char *s){
       if(p)calcui::stamp(x,y,micro[26+(p-punct)],3,5);
     }
   }
+}
+inline void countLabel(int right,int y,int value){
+  char digits[12];
+  int length=snprintf(digits,sizeof(digits),"%d",value);
+  label(right-length*4+1,y,digits);
 }
 inline void caption(int ox,int y,const char *s){
   label(ox+32-int(strlen(s))*2,y,s);
@@ -621,21 +692,36 @@ inline void traffic(int ox,int carX,float depth){
   display.drawBitmap(x-w/2,y,y<56?distant:y<83?middle:close,w,h,WHITE);
 }
 
-inline void racerNumber(int right,int value){
-  char digits[12];
-  int length=snprintf(digits,sizeof(digits),"%d",value);
-  if(length<=3)calcui::readout(right,17,digits,false);
-  else calcui::expression(right,11,digits,7);
+// Fit a non-negative counter into a fixed span. Both counters must stay
+// readable at rest, including all ten digits of a stored 32-bit record.
+inline int counter(int x,int y,int width,int value,bool right){
+  char text[11];
+  int len=snprintf(text,sizeof(text),"%d",max(0,value));
+  int pitch=len*7-1<=width?7:len*5-1<=width?5:4;
+  if(right)x+=width+1-len*pitch;
+  for(int n=0;n<len;n++){
+    int digit=text[n]-'0';
+    if(pitch==7)calcui::stamp(x+n*pitch,y,calcui::digits[digit],6,8);
+    else if(pitch==5)calcui::stamp(x+n*pitch,y+1,calcui::condensed[digit],4,7);
+    else calcui::stamp(x+n*pitch,y+2,calcui::small[digit],3,5);
+  }
+  return x;
 }
-
 inline void racerScores(int ox,int passed,int best){
+  if(passed>9999999 || best>9999999){
+    ui::label(ox+2,2,"NOW");
+    ui::label(ox+2,12,"BEST");
+    counter(ox+19,0,43,passed,true);
+    counter(ox+19,10,43,best,true);
+    return;
+  }
   static const byte crown[] PROGMEM={0x88,0xa8,0xf8,0x70,0xf8};
   ui::label(ox+2,2,"PASSED");
   display.drawBitmap(ox+37,2,crown,5,5,WHITE);
   ui::label(ox+46,2,"BEST");
   display.drawLine(ox+32,2,ox+32,16,WHITE);
-  racerNumber(ox+29,passed);
-  racerNumber(ox+62,best);
+  counter(ox+2,9,27,passed,true);
+  counter(ox+35,9,27,best,true);
 }
 
 inline void road(int ox,int offset){
@@ -718,19 +804,25 @@ inline void score(int ox,arcade::Badge id,int value,int best){
     {0x0e,0x1c,0x38,0x7e,0x1c,0x18,0x30,0x20}
   };
   static const byte crown[]={0x10,0x92,0xba,0xfe,0x7c,0x7c,0,0x7c};
-  display.drawBitmap(ox+2,2,badges[id],8,8,WHITE);
-  if(id==BRICKS && (value>=100 || best>=100)){
-    // Reserve five compact digits per side without touching either icon.
-    display.drawBitmap(ox+33,2,crown,8,8,WHITE);
-    calcui::expression(ox+30,4,String(value).c_str(),5);
-    calcui::expression(ox+62,4,String(best).c_str(),5);
+  if(id==BOLT && (value>=100000 || best>=100000)){
+    ui::label(ox+2,1,"LV");
+    ui::label(ox+2,8,"BEST");
+    ui::countLabel(ox+61,1,value);
+    ui::countLabel(ox+61,8,best);
     return;
   }
-  int end=value<10?18:value<100?26:32;
-  int start=best<10?46:best<100?38:33;
-  display.drawBitmap(ox+start,2,crown,8,8,WHITE);
-  number(ox+end,2,value);
-  number(ox+62,2,best);
+  display.drawBitmap(ox+2,2,badges[id],8,8,WHITE);
+  if(value>=100000 || best>=100000){
+    // Stack the counters on two baselines, clear of the preview at x=46.
+    static const byte miniCrown[]={0xa8,0xf8,0x70,0,0x70};
+    counter(ox+12,1,50,value,false);
+    display.drawBitmap(ox,12,miniCrown,5,5,WHITE);
+    counter(ox+6,10,39,best,false);
+  }else{
+    counter(ox+11,2,20,value,false);
+    int left=counter(ox+42,2,20,best,true);
+    display.drawBitmap(left-10,2,crown,8,8,WHITE);
+  }
 }
 
 // Keep the score in view. Mask the action behind the controls while paused.
@@ -748,7 +840,7 @@ inline void panel(int ox,int id,int score,bool paused,const char* result="GAME O
   if(len<=4){
     int x=ox+(67-len*15)/2;
     for(int i=0;i<len;i++)calcui::stamp(x+i*15,66,calcui::large[buf[i]-'0'],12,20);
-  }else calcui::readout(ox+(63+len*7)/2,80,buf,true);
+  }else calcui::readout(ox+(63+len*(len>8?5:7))/2,80,buf,true);
   ui::action(ox,90,paused?"Resume":"Retry",paused?orbit::Play:orbit::Retry);
 }
 
@@ -798,11 +890,16 @@ void savePreferences() {
   if (!haveStorage){ notifyUser("No storage");return; }
   // Notes end before byte 260. Keep the original score, note and magic offsets.
   byte flags = 0xA0 | (motion ? 1 : 0) | (lowLight ? 2 : 0) | (autoDim ? 4 : 0);
-  EEPROM.put(320, flags);
   byte style=0x40 | theme | (digital?2:0) | (mouseSpeed<<2);
-  EEPROM.put(321,style);
-  EEPROM.put(322,byte(0xB0|layout));
-  if(!EEPROM.commit())notifyUser("Save error");
+  byte before[3], after[]={flags,style,byte(0xB0|layout)};
+  EEPROM.get(320,before);
+  if(!memcmp(before,after,sizeof(after)))return;
+  EEPROM.put(320,after);
+  if(!EEPROM.commit()){
+    // A later save in another app must not also commit this failed change.
+    EEPROM.put(320,before);
+    notifyUser("Save error");
+  }
 }
 
 void loadPreferences() {
@@ -821,7 +918,10 @@ void loadPreferences() {
 const char* const APP_NAMES[NUM_APPS] = {"TIME", "CALC", "RACER", "WI-FI", "TETRIS", "SNAKE", "MOUSE", "ADXL", "DOOM", "NOTES", "MATH"};
 
 // ─── ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ ПРИЛОЖЕНИЙ ────────────────────────────────────────
+constexpr int NOTE_OFFSET=30;
+static_assert(NOTE_OFFSET+sizeof(Note)*MAX_NOTES<=320,"Notes overlap settings");
 Note notes[MAX_NOTES];
+bool noteSaveError=false;
 Note draft;
 NoteState nSt = N_LIST;
 int8_t nSel = 0, nActSel = 0;
@@ -853,7 +953,9 @@ const float BASE_RESTITUTION = 0.70f;
 const float FRICTION = 0.985f;
 
 AdxlState adxlSt = ADXL_MENU;
-uint32_t ballsOpenedAt=0;
+uint32_t lastAdxlTick=0,levelZeroAt=0;
+bool levelChord=false,levelZeroed=false;
+const int ballFloor=114;
 int8_t adxlSel = 0;
 float shakeEnergy = 0.0f;
 int16_t prev_raw_x = 0, prev_raw_y = 0;
@@ -875,18 +977,22 @@ void loadScoresAndNotes() {
     EEPROM.put(0, hiRacer); EEPROM.put(4, hiTetris);
     EEPROM.put(12, hiSnake); EEPROM.put(16, hiDoom); EEPROM.put(20, hiMath);
     memset(notes, 0, sizeof(notes));
-    for(int i=0; i<MAX_NOTES; i++) EEPROM.put(30 + i * sizeof(Note), notes[i]);
-    magic = 0x47; EEPROM.put(500, magic); EEPROM.commit();
+    EEPROM.put(NOTE_OFFSET,notes);
+    magic = 0x47; EEPROM.put(500, magic);
+    if(!EEPROM.commit()){haveStorage=false;notifyUser("No storage");}
   } else {
     EEPROM.get(0, hiRacer); EEPROM.get(4, hiTetris);
     EEPROM.get(12, hiSnake); EEPROM.get(16, hiDoom); EEPROM.get(20, hiMath);
+    // Erased or damaged slots must never be used as negative digit indices.
+    for(int *value:{&hiRacer,&hiTetris,&hiSnake,&hiDoom,&hiMath})
+      if(*value<0)*value=0;
     int count = 0;
     for (int i = 0; i < MAX_NOTES; ++i) {
       Note entry{};
-      EEPROM.get(30 + i * sizeof(Note), entry);
+      EEPROM.get(NOTE_OFFSET + i * sizeof(Note), entry);
       // Check raw flags before interpreting possibly damaged EEPROM data as bool.
-      if (EEPROM.read(30 + i * sizeof(Note) + offsetof(Note, inUse)) != 1) continue;
-      entry.isTicked = EEPROM.read(30 + i * sizeof(Note) + offsetof(Note, isTicked)) == 1;
+      if (EEPROM.read(NOTE_OFFSET + i * sizeof(Note) + offsetof(Note, inUse)) != 1) continue;
+      entry.isTicked = EEPROM.read(NOTE_OFFSET + i * sizeof(Note) + offsetof(Note, isTicked)) == 1;
       entry.title[sizeof(entry.title)-1] = 0;
       entry.text[sizeof(entry.text)-1] = 0;
       notes[count++] = entry;
@@ -898,18 +1004,58 @@ void loadScoresAndNotes() {
 void saveScore(int addr, int &hi, int score) {
   if(score<=hi)return;
   hi=score;
-  if(haveStorage){EEPROM.put(addr,hi);EEPROM.commit();}
+  if(!haveStorage){notifyUser("No storage");return;}
+  int before;
+  EEPROM.get(addr,before);
+  EEPROM.put(addr,hi);
+  if(!EEPROM.commit()){
+    EEPROM.put(addr,before);
+    notifyUser("Save error");
+  }
 }
 
-void saveNotes() {
-  if(!haveStorage){notifyUser("No storage");return;}
-  for(int i=0; i<MAX_NOTES; i++) EEPROM.put(30 + i * sizeof(Note), notes[i]);
-  notifyUser(EEPROM.commit()?"Saved":"Save error");
+// A failed EEPROM.commit() leaves writes staged for the next commit, even
+// one made by a different app. Roll back those exact bytes and keep the draft.
+bool saveNote(const Note& entry) {
+  Note next[MAX_NOTES];
+  memcpy(next,notes,sizeof(next));
+  if(entry.inUse)next[nSel]=entry;
+  else{
+    for(int i=nSel;i<MAX_NOTES-1;i++)next[i]=next[i+1];
+    next[MAX_NOTES-1]=Note{};
+  }
+  if(haveStorage){
+    byte previous[sizeof(notes)];
+    EEPROM.get(NOTE_OFFSET,previous);
+    EEPROM.put(NOTE_OFFSET,next);
+    if(!EEPROM.commit()){
+      EEPROM.put(NOTE_OFFSET,previous);
+      if(toastText && !strcmp(toastText,"Saved"))toastText=nullptr;
+      noteSaveError=true;
+      return false;
+    }
+    notifyUser("Saved");
+  }
+  memcpy(notes,next,sizeof(notes));
+  if(!entry.inUse && nSel>0)--nSel;
+  nSt=N_LIST;
+  return true;
 }
 
 // ─── 4. BLUETOOTH MOUSE И АКСЕЛЕРОМЕТР ───────────────────────────────────────
-BLEServer* pServer = nullptr; BLEHIDDevice* hid = nullptr; BLECharacteristic* input = nullptr;
-std::atomic<bool> isBleConnected{false}; uint8_t lastMouseButtons = 0; bool mouseWasMoving = false; unsigned long lastBleTick = 0;
+BLECharacteristic* input = nullptr;
+std::atomic<bool> isBleConnected{false};
+uint32_t lastBleTick=0;
+
+struct MouseInput {
+  bool online=false,armed=false,drag=false,click=false;
+  bool calibrating=false,zeroed=false,primed=false,stop=false;
+  byte ignore=0,buttons=0;
+  int wheelDir=0;
+  bool wheelPending=false;
+  uint32_t wheelAt=0,zeroedAt=0;
+};
+MouseInput mouseState;
 
 const int DEADZONE = 10;
 int zeroX=0,zeroY=0,filteredX=0,filteredY=0;
@@ -929,19 +1075,39 @@ class BLECallbacks : public BLEServerCallbacks {
 };
 void bleInit() {
   BLEDevice::init("Trxn MOUSE");
-  pServer = BLEDevice::createServer(); pServer->setCallbacks(new BLECallbacks());
-  hid = new BLEHIDDevice(pServer); input = hid->inputReport(1);
-  hid->manufacturer()->setValue("Trxn OS"); hid->pnp(0x02, 0xe502, 0xa111, 0x0210); hid->hidInfo(0x00, 0x01);
+  BLEServer* server = BLEDevice::createServer();
+  // BLE keeps the callback address. Keep the HID service and handler alive
+  // across disconnects without allocating unowned objects on the heap.
+  static BLECallbacks callbacks;
+  server->setCallbacks(&callbacks);
+  static BLEHIDDevice hid(server);
+  input = hid.inputReport(1);
+  hid.manufacturer()->setValue("Trxn OS");
+  hid.pnp(0x02, 0xe502, 0xa111, 0x0210);
+  hid.hidInfo(0x00, 0x01);
   // No battery gauge is connected. Leave the HID battery value unset.
-  BLESecurity *pSec = new BLESecurity(); pSec->setAuthenticationMode(ESP_LE_AUTH_BOND); pSec->setCapability(ESP_IO_CAP_NONE); pSec->setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
-  hid->reportMap(hidReportMap, sizeof(hidReportMap)); hid->startServices();
-  BLEAdvertising *pAdv = pServer->getAdvertising(); pAdv->setAppearance(HID_MOUSE); pAdv->addServiceUUID(hid->hidService()->getUUID()); BLEDevice::startAdvertising();
+  BLESecurity security;
+  security.setAuthenticationMode(ESP_LE_AUTH_BOND);
+  security.setCapability(ESP_IO_CAP_NONE);
+  security.setInitEncryptionKey(ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK);
+  hid.reportMap(hidReportMap, sizeof(hidReportMap));
+  hid.startServices();
+  BLEAdvertising* advertising = server->getAdvertising();
+  advertising->setAppearance(HID_MOUSE);
+  advertising->addServiceUUID(hid.hidService()->getUUID());
+  BLEDevice::startAdvertising();
 }
 
 int16_t adxlX=0, adxlY=0, adxlZ=0;
+bool sensorReady=false,adxlConfigured=false;
 void adxlInit() {
-  Wire.beginTransmission(0x53); Wire.write(0x2D); Wire.write(0x08); Wire.endTransmission();
-  Wire.beginTransmission(0x53); Wire.write(0x31); Wire.write(0x0B); Wire.endTransmission();
+  Wire.beginTransmission(ADXL345_ADDR);
+  Wire.write(0x31);Wire.write(0x0B); // Full resolution, +/-16 g
+  adxlConfigured=Wire.endTransmission()==0;
+  if(!adxlConfigured)return;
+  Wire.beginTransmission(ADXL345_ADDR);
+  Wire.write(0x2D);Wire.write(0x08); // Leave standby
+  adxlConfigured=Wire.endTransmission()==0;
 }
 int16_t readAxis() {
   uint8_t lo = Wire.read();
@@ -949,14 +1115,19 @@ int16_t readAxis() {
   return (int16_t)(lo | (hi << 8));
 }
 
-bool sensorReady=false;
 void readADXL() {
-  Wire.beginTransmission(ADXL345_ADDR);
-  Wire.write(0x32);
-  if (Wire.endTransmission(false) != 0 ||
-      Wire.requestFrom((uint8_t)ADXL345_ADDR, (size_t)6, true) != 6) {
+  // A reconnected part powers up in standby. Restore its mode before
+  // treating a successful burst read as a new measurement.
+  if(!adxlConfigured)adxlInit();
+  if(adxlConfigured){
+    Wire.beginTransmission(ADXL345_ADDR);
+    Wire.write(0x32);
+    adxlConfigured=Wire.endTransmission(false)==0 &&
+      Wire.requestFrom((uint8_t)ADXL345_ADDR,(size_t)6,true)==6;
+  }
+  if(!adxlConfigured){
     sensorReady=false;
-    adxlX = adxlY = adxlZ = 0;
+    adxlX=adxlY=adxlZ=0;
     return;
   }
   sensorReady=true;
@@ -966,7 +1137,7 @@ void readADXL() {
 }
 
 bool btnState[5]={false}, btnJustPressed[5]={false}, btnJustReleased[5]={false};
-unsigned long btnPressTime[5]={0}, bMs[5]={0};
+uint32_t btnPressTime[5]={0};
 bool selLongFired = false, selLongTriggeredNow = false;
 
 // An OLED transfer can occupy the CPU for a whole tap. Latch falling
@@ -980,6 +1151,32 @@ void IRAM_ATTR latchButton(void *arg){
   portEXIT_CRITICAL_ISR(&edgeLock);
 }
 #endif
+// Sample all five pins at the same instant, including a tap that ended during
+// the previous transfer. Ignore release bounce without delaying a fresh press.
+void sampleButtons(uint32_t taps,uint32_t now) {
+  static uint32_t lastLow[5];
+  selLongTriggeredNow = false;
+  for (byte i = 0; i < 5; i++) {
+    btnJustPressed[i] = false; btnJustReleased[i] = false;
+    bool raw = (digitalRead(PINS[i]) == LOW) || (taps & (1u<<i));
+    if(raw){
+      lastLow[i]=now;
+      if(!btnState[i]){
+        btnState[i]=btnJustPressed[i]=true;
+        btnPressTime[i]=now;
+        if(i==4)selLongFired=false;
+      }
+    }else if(btnState[i] && now-lastLow[i]>=16){
+      btnState[i]=false;
+      btnJustReleased[i]=true;
+    }
+    // Measure up to the last low sample. Release debounce must not
+    // turn a short click into a hold at the 600 ms boundary.
+    if(i==4 && raw && !selLongFired && now-btnPressTime[4]>=600){
+      selLongFired=selLongTriggeredNow=true;
+    }
+  }
+}
 void updateButtons() {
   uint32_t taps=0;
 #ifdef ARDUINO_ARCH_ESP32
@@ -988,19 +1185,7 @@ void updateButtons() {
   edges=0;
   portEXIT_CRITICAL(&edgeLock);
 #endif
-  selLongTriggeredNow = false;
-  for (byte i = 0; i < 5; i++) {
-    btnJustPressed[i] = false; btnJustReleased[i] = false;
-    bool raw = (digitalRead(PINS[i]) == LOW) || (taps & (1u<<i));
-    if (raw != btnState[i]) {
-      if (uint32_t(millis()-bMs[i]) >= 16) {
-        btnState[i] = raw; bMs[i] = millis();
-        if (raw) { btnJustPressed[i] = true; btnPressTime[i] = millis(); if (i == 4) selLongFired = false; }
-        else { btnJustReleased[i] = true; }
-      }
-    }
-    if (i == 4 && btnState[4] && !selLongFired && (millis() - btnPressTime[4] >= 600)) { selLongFired = true; selLongTriggeredNow = true; }
-  }
+  sampleButtons(taps,millis());
 }
 bool bp(byte i) { if (i == 4) return (btnJustReleased[4] && !selLongFired); return btnJustPressed[i]; }
 
@@ -1074,10 +1259,13 @@ Calculation history[5];
 int historyCount=0,historyPos=-1,resultEntry=-1;
 bool unaryResult = false;
 const char* calcError="Range";
+char failedExpression[sizeof(Calculation::expression)]={};
 void cClear() { resultEntry=-1; unaryResult = false; strcpy(dv, "0"); op1[0] = 0; oper = 0; isNew = true; cRow = 0; cCol = 0; }
 void cFormat(double value) {
   isNew = true;
   if (!isfinite(value)) {
+    resultEntry=-1;
+    failedExpression[0]=0;
     calcError=isnan(value)?"Domain":"Range";
     strcpy(dv, "ERR");
     oper = 0;
@@ -1090,7 +1278,9 @@ void cFormat(double value) {
 }
 
 void saveResult(Calculation& item) {
-  if(strcmp(dv,"ERR")){
+  if(!strcmp(dv,"ERR")){
+    strcpy(failedExpression,item.expression);
+  }else{
     strcpy(item.result,dv);
     for(int i=4;i>0;--i)history[i]=history[i-1];
     history[0]=item;
@@ -1120,8 +1310,9 @@ void cKey(char k) {
   if(k!='f' && k!='=')resultEntry=-1;
   if (k >= '0' && k <= '9') {
     if (isNew || !strcmp(dv, "0")) dv[0] = 0;
+    else if(!strcmp(dv,"-0"))dv[1]=0;
     size_t len = strlen(dv);
-    if (len < 12) { dv[len] = k; dv[len+1] = 0; }
+    if (len < 12u+(dv[0]=='-')) { dv[len] = k; dv[len+1] = 0; }
     isNew = unaryResult = false;
   } else if (k == 'C') {
     cClear();
@@ -1133,7 +1324,7 @@ void cKey(char k) {
     cRow=cMaxRows-1;  // Keep OK on fx in both layouts.
   } else if (k=='.') {
     if (isNew) strcpy(dv,"0");
-    if (!strchr(dv,'.') && strlen(dv)<12) strcat(dv,".");
+    if (!strchr(dv,'.') && strlen(dv)<12u+(dv[0]=='-')) strcat(dv,".");
     isNew=unaryResult=false;
   } else if (k=='<') {
     size_t n=strlen(dv);
@@ -1142,6 +1333,14 @@ void cKey(char k) {
     isNew=unaryResult=false;
   } else if (!strcmp(dv, "ERR")) {
     return;
+  } else if (k=='n' && (!isNew || (oper && !unaryResult) || !strcmp(dv,"0"))) {
+    // Keep an entry editable, including its decimal point and trailing zeros.
+    // Just after an operator the sign belongs to the new operand.
+    if(isNew)strcpy(dv,"0");
+    size_t n=strlen(dv);
+    if(*dv=='-')memmove(dv,dv+1,n);
+    else {memmove(dv+1,dv,n+1);dv[0]='-';}
+    isNew=unaryResult=false;
   } else if (strchr("+-*/", k)) {
     if (oper && (!isNew || unaryResult)) cCalc();
     if (!strcmp(dv, "ERR")) return;
@@ -1174,8 +1373,37 @@ void cKey(char k) {
 float rX = 28; int rScore = 0; bool rGameOver = false; Car rObs[3];
 uint32_t raceTick=0;
 float roadOffset=0,steerRate=0;
-bool startingRace=false;
+bool startingRace=false,raceRecord=false;
+byte heldArrows(){
+  return btnState[0]|(btnState[1]<<1)|(btnState[2]<<2)|(btnState[3]<<3);
+}
+// Polls can occur between renders. Store only the newest direction per
+// axis and require release of keys held through a pause or retry.
+struct FrameArrows {
+  byte pending=0,blocked=0;
+  void reset(){pending=0;blocked=heldArrows();}
+  void scan(){
+    blocked&=heldArrows();
+    for(byte i=0;i<4;i++)if(bp(i))pending=(pending & ~(i<2?3:12)) | (1<<i);
+  }
+  byte take(bool consume=true){
+    byte held=heldArrows() & ~blocked;
+    byte keys=pending;
+    for(byte axis:{3,12})
+      if(!(keys&axis) && (held&axis)!=axis)keys|=held&axis;
+    if(consume)pending=0;
+    return keys;
+  }
+};
+FrameArrows raceArrows;
+byte raceControls=0;
+void clearSteering(){
+  raceArrows.reset();
+  raceControls=0;
+}
 void racerInit() {
+  clearSteering();
+  raceRecord=false;
   rX=27; rScore=0; rGameOver=false; roadOffset=0; steerRate=0;
   raceTick=millis();
   for (int i=0;i<3;++i) {
@@ -1191,14 +1419,19 @@ const char wifiKeys[] = "1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS
 const byte KEY_PAGES = (sizeof(wifiKeys) - 1 + 9) / 10;
 byte vkR = 0, vkC = 0, vkPage = 0;
 char wPwd[64] = "";
-unsigned long wTm = 0;
+uint32_t wTm = 0;
 
 char wifiKey(byte row, byte col) {
   size_t index = vkPage * 10 + (row == 3 ? 9 : row * 3 + col);
   return index < sizeof(wifiKeys)-1 ? wifiKeys[index] : 0;
 }
 
-uint16_t tBrd[20]; int8_t tX = 3, tY = 0; byte tTy = 0, tRot = 0; unsigned long tTk = 0; int tSc = 0; bool tDead = false;
+uint16_t tBrd[20]; int8_t tX = 3, tY = 0; byte tTy = 0, tRot = 0;
+uint32_t tTk=0,tPausedAt=0,tShiftAt=0;
+int tSc=0;
+int8_t tDir=0;
+byte tAwaitRelease=0;
+bool tDead=false;
 const uint16_t TET[7][4] = { {0x0F00, 0x2222, 0x0F00, 0x2222}, {0x44C0, 0x8E00, 0x6440, 0x0E20}, {0x4460, 0x0E80, 0xC440, 0x2E00}, {0xCC00, 0xCC00, 0xCC00, 0xCC00}, {0x06C0, 0x8C40, 0x6C00, 0x4620}, {0x0E40, 0x4C40, 0x4E00, 0x4640}, {0x0C60, 0x4C80, 0xC600, 0x2640} };
 bool tCol(int8_t nx, int8_t ny, byte nrot) { uint16_t p = TET[tTy][nrot]; for(int i=0; i<4; i++) for(int j=0; j<4; j++) if((p & (1 << (15 - (i*4+j)))) != 0) { int bx = nx+j, by = ny+i; if(bx<0 || bx>=10 || by>=20) return true; if(by>=0 && ((tBrd[by] & (1<<bx)) != 0)) return true; } return false; }
 // Draw each of the seven pieces once before reshuffling. The two
@@ -1227,8 +1460,13 @@ void tSpawn(){
   }
 }
 
+// Ignore direction keys held through a retry, resume or launch until released.
+byte tHeld(){
+  return heldArrows() & 14;
+}
 void tetrisInit(){
   tRows=0;tSc=0;tDead=false;bagLeft=0;
+  tDir=0;tAwaitRelease=tHeld();
   memset(tBrd,0,sizeof(tBrd));
   memset(finish,0,sizeof(finish));
   tNext=nextPiece();
@@ -1248,7 +1486,11 @@ void tMerge(){
   tRows=0;
   int write=19;
   for(int r=19;r>=0;r--){
-    if(tBrd[r]==0x3ff){tRows|=1u<<r;tSc+=10;continue;}
+    if(tBrd[r]==0x3ff){
+      tRows|=1u<<r;
+      if(tSc<=INT32_MAX-10)tSc+=10;
+      continue;
+    }
     tBrd[write]=tBrd[r];
     for(auto &plane:finish)plane[write]=plane[r];
     --write;
@@ -1261,27 +1503,30 @@ void tMerge(){
   tSpawn();
 }
 
-SnakePt snakeTail, snk[100]; int snkLen = 3; int8_t snkDX = 0, snkDY = -1; int8_t snkFX = 5, snkFY = 5; bool snkDead = false; unsigned long snkTk = 0; int snkScore = 0;
+SnakePt snakeTail, snk[100], snakeQueued{};
+int snkLen=3, snkScore=0;
+int8_t snkDX=0, snkDY=-1, snkFX=5, snkFY=5;
+bool snkDead=false, snakeReady=false, snakeTurned=false, snakeMoved=false;
+bool snakeNewBest=false, snakeWaitRelease=false;
+uint32_t foodAt=0, snkTk=0, snakePausedAt=0;
 void sSpawnFood() {
-  // At least 199 cells are free, even at the maximum length.
+  // Leave the departing tail clear until the next movement tick.
   const int start=random(13*23);
   for(int step=0;step<13*23;step++){
     int cell=(start+step)%(13*23);
     snkFX=1+cell%13;snkFY=2+cell/13;
     int i=0;
     while(i<snkLen && (snk[i].x!=snkFX || snk[i].y!=snkFY))++i;
-    if(i==snkLen)return;
+    if(i==snkLen && (snakeTail.x!=snkFX || snakeTail.y!=snkFY))return;
   }
 }
-uint32_t foodAt=0;
-bool snakeTurned=false, snakeReady=false;
-uint32_t snakePausedAt=0;
 
 void snakeInit(){
   static const SnakePt initial[]={{7,15},{7,16},{7,17},{6,17},{5,17},{4,17},{4,18}};
   memcpy(snk,initial,sizeof(initial));
   snkLen=sizeof(initial)/sizeof(initial[0]);
-  snakeTurned=snkDead=false;
+  snakeTurned=snkDead=snakeMoved=snakeNewBest=snakeWaitRelease=false;
+  snakeQueued={};
   snakeReady=true;
   snkScore=0;
   snkDX=0;snkDY=-1;
@@ -1290,26 +1535,39 @@ void snakeInit(){
   foodAt=snkTk=millis();
 }
 
-void notesInit() { nSt = N_LIST; nSel = 0; }
+void notesInit() { nSt = N_LIST; nSel = 0; noteSaveError=false; }
+int noteCount(){
+  int count=0;
+  while(count<MAX_NOTES && notes[count].inUse)++count;
+  return count;
+}
+int noteLimit(){
+  return (nSt==N_EDIT_TITLE?sizeof(draft.title):sizeof(draft.text))-1;
+}
+const char* noteName(const char* name){
+  return name[strspn(name," ")]?name:"note";
+}
 
 // ─── MATH GAME ───────────────────────────────────────────────────────────────
 void mathGenerate() {
   mgStartTime = millis(); mgSel = 0; mathTimedOut=false;
+  // All operand ranges reach their caps at level 178.
+  int difficulty=min(mgLevel,178);
   int type = 0;
   if (mgLevel > 3 && mgLevel <= 7) type = random(2);
   else if (mgLevel > 7) type = random(3);
 
   if (type == 0) {
-    int maxV = min(999,10 + mgLevel * 20);
+    int maxV = min(999,10 + difficulty * 20);
     int a = random(10, maxV); int b = random(10, maxV);
     if (random(2)) { mgOpStr = String(a) + "+" + String(b); mgAns = a + b; }
     else { if (a<b) {int t=a;a=b;b=t;} mgOpStr = String(a) + "-" + String(b); mgAns = a - b; }
   } else if (type == 1) {
     if (random(2)) {
-      int a = random(3, min(99,5 + mgLevel)); int b = random(3, min(99,5 + mgLevel));
+      int a = random(3, min(99,5 + difficulty)); int b = random(3, min(99,5 + difficulty));
       mgOpStr = String(a) + "x" + String(b); mgAns = a * b;
     } else {
-      int b = random(3, min(99,10 + mgLevel/2)); int ans = random(3, min(99,10 + mgLevel/2));
+      int b = random(3, min(99,10 + difficulty/2)); int ans = random(3, min(99,10 + difficulty/2));
       int a = b * ans; mgOpStr = String(a) + ":" + String(b); mgAns = ans;
     }
   } else {
@@ -1370,7 +1628,8 @@ int flash_screen = 0;
 double doom_delta = 1.0;
 uint32_t doomLastFrameTime = 0;
 int gun_pos = 0;
-bool gun_fired = false;
+FrameArrows arenaArrows;
+bool arenaAction=false;
 uint32_t wave_start_time = 0;
 bool enemies_spawned = false;
 float zbuffer[128];
@@ -1555,19 +1814,34 @@ inline void wall(int x,float distance,float impact,int side,int material,float b
   }
 }
 
+inline void waveLabel(int ox,int y,bool title=false){
+  char name[16];
+  bool compact=current_wave>99999;
+  snprintf(name,sizeof(name),"%s %d",title || compact?"WAVE":"Wave",current_wave);
+  if(compact)ui::caption(ox,y+1,name);
+  else if(title)ui::heading(ox,y,name);
+  else ui::center(ox,y,name);
+}
+
 inline void hud(int health,int ammo,int wave){
   display.fillRect(0,53,128,11,BLACK);
   display.drawLine(1,53,126,53,WHITE);
-  for(int x:{40,84})display.drawLine(x,56,x,62,WHITE);
-
   static const byte heart[]={0x6c,0xfe,0xfe,0xfe,0x7c,0x38,0x10};
   display.drawBitmap(3,56,heart,7,7,WHITE);
-  arcade::number(35,56,constrain(health,0,100),true);
-  ui::label(44,57,ammo<100?"AMMO":"AM");
-  if(ammo<1000)arcade::number(80,56,max(0,ammo),true);
-  else calcui::expression(80,57,String(min(ammo,9999)).c_str(),4);
-  ui::label(88,57,wave<100?"WAVE":"W");
-  arcade::number(124,56,constrain(wave,0,9999),true);
+  bool wide=wave>=10000000 || ammo>=10000000;
+  arcade::counter(12,55,wide?20:24,constrain(health,0,100),true);
+  int divider=wide?34:40,second=wide?81:84;
+  display.drawFastVLine(divider,56,7,WHITE);
+  display.drawFastVLine(second,56,7,WHITE);
+  if(wide){
+    ui::label(36,57,"A");arcade::counter(40,55,39,ammo,true);
+    ui::label(83,57,"W");arcade::counter(87,55,39,wave,true);
+  }else{
+    ui::label(44,57,ammo<100?"AMMO":"AM");
+    arcade::counter(ammo<100?62:53,55,ammo<100?19:28,ammo,true);
+    ui::label(88,57,wave<100?"WAVE":"W");
+    arcade::counter(wave<100?106:94,55,wave<100?19:31,wave,true);
+  }
 }
 }
 
@@ -1755,24 +2029,25 @@ void updateEntities() {
             else { double dx = (player.x > entity[i].x ? 1 : -1) * 0.03 * doom_delta; double dy = (player.y > entity[i].y ? 1 : -1) * 0.03 * doom_delta; updatePosition(entity[i].x, entity[i].y, dx, dy, true); }
           } else if (entity[i].distance <= 120.0 && arenaVisible(entity[i].x,entity[i].y)) {
             if (entity[i].state != S_MELEE) { entity[i].state = S_MELEE; entity[i].timer = 10; }
-            else if (entity[i].timer == 0) { player.health = max(0, player.health - min(15, 2 + current_wave * 2)); entity[i].timer = 14; flash_screen = 1; }
+            else if (entity[i].timer == 0) { player.health = max(0, player.health - min(15,2+min(7,current_wave)*2)); entity[i].timer = 14; flash_screen = 1; }
           } else entity[i].state = S_STAND;
         } break;
       case E_FIREBALL:
-        if (entity[i].distance < 15.0) { player.health = max(0, player.health - min(25, 5 + current_wave * 3)); flash_screen = 1; removeEntity(i); i--; }
+        if (entity[i].distance < 15.0) { player.health = max(0, player.health - min(25,5+min(7,current_wave)*3)); flash_screen = 1; removeEntity(i); i--; }
         else { double rad = entity[i].health * PI / 180.0; if (updatePosition(entity[i].x, entity[i].y, cos(rad) * 0.2, sin(rad) * 0.2, true)) { removeEntity(i); i--; } } break;
       case E_MEDIKIT:
         if (entity[i].distance < 15.0) { player.health = min(100, player.health + 50); flash_screen = 1; removeEntity(i); i--; } break;
       case E_AMMO:
-        if (entity[i].distance < 15.0) { player.ammo += 15; flash_screen = 1; removeEntity(i); i--; } break;
+        if (entity[i].distance < 15.0) { player.ammo+=min(15,INT_MAX-player.ammo); flash_screen = 1; removeEntity(i); i--; } break;
     }
   }
-  if (enemies_spawned && enemies_alive == 0 && player.health > 0) { current_wave++; player.health = min(100, player.health + 20); spawnWave(current_wave); }
+  if (enemies_spawned && enemies_alive == 0 && player.health > 0) { if(current_wave<INT_MAX)++current_wave; player.health = min(100, player.health + 20); spawnWave(current_wave); }
 }
 
 void doomInit() {
   arena::choosing=false; paused=false;
-  player.velocity = 0; gun_pos = 0; gun_fired = false;
+  arenaArrows.reset();arenaAction=false;
+  player.velocity=0;gun_pos=0;
   player.dir_x = 1.0; player.dir_y = 0.0; player.plane_x = 0.0; player.plane_y = -0.66;
   player.health = 100; player.ammo = 20; current_wave = 1; invert_screen = false; flash_screen = 0;
   display.invertDisplay(false); spawnWave(current_wave); doomLastFrameTime = millis();
@@ -1828,21 +2103,47 @@ byte clockPage=0, editPart=0;
 int editHr=0, editMn=0;
 uint32_t stopStart=0, stopElapsed=0;
 bool stopRunning=false;
-uint32_t stopwatchMs() {
-  return stopElapsed + (stopRunning ? (uint32_t)millis()-stopStart : 0);
+// Use the same timestamp for sampling and rebasing. Saturate at the last
+// representable millisecond instead of silently turning into a fresh lap.
+uint32_t stopwatchAt(uint32_t now){
+  if(!stopRunning)return stopElapsed;
+  uint32_t elapsed=now-stopStart;
+  return elapsed>=UINT32_MAX-stopElapsed ? UINT32_MAX : stopElapsed+elapsed;
 }
+uint32_t stopwatchMs(){return stopwatchAt(millis());}
 
 int minutesSet=5;
 uint32_t timerAt, remainingMs=300000, lapMs=0;
 bool counting=false;
-uint32_t timerLeft(){
-  uint32_t elapsed=counting ? uint32_t(millis())-timerAt : 0;
+uint32_t timerLeftAt(uint32_t now){
+  uint32_t elapsed=counting ? now-timerAt : 0;
   return elapsed>=remainingMs ? 0 : remainingMs-elapsed;
+}
+uint32_t timerLeft(){return timerLeftAt(millis());}
+
+void serviceClock(){
+  uint32_t now=millis();
+  if(stopRunning){
+    stopElapsed=stopwatchAt(now);
+    stopStart=now;
+    if(stopElapsed==UINT32_MAX)stopRunning=false;
+  }
+  if(counting && !timerLeftAt(now)){
+    lastActivity=now;
+    counting=false;
+    remainingMs=0;
+    // The timer already shows Time up and Reset. Keep that action visible.
+    if(!targetCameraX || activeApp!=M_TIME || clockPage!=3)notifyUser("Time up!");
+  }
 }
 
 void launcher(int ox,int style){
   ui::text(ox+2,2,ui::digits(hr)+":"+ui::digits(mn));
-  if(stopRunning||counting)display.drawCircle(ox+36,5,3,WHITE);
+  if(stopRunning||counting){
+    display.drawCircle(ox+36,5,3,WHITE);
+    display.drawFastVLine(ox+36,3,3,WHITE);
+    display.drawPixel(ox+37,6,WHITE);
+  }
   if(isBleConnected)orbit::symbol(ox+40,0,orbit::Bluetooth);
   if(WiFi.status()==WL_CONNECTED)ui::signal(ox+52,1,signalLevel(WiFi.RSSI()));
   int count=pageSize[menuPage],row=menuRow[menuPage],id=pages[menuPage][row];
@@ -1853,36 +2154,48 @@ void launcher(int ox,int style){
     }
     ui::focus(ox+1,13+16*row,62,16);
   }else if(style==1){
+    // The icon grid needs an explicit name for the item that OK will open.
     for(int i=0;i<count;i++){
-      int x=ox+4+32*(i%2),y=14+31*(i/2);
+      int x=ox+4+32*(i%2),y=14+28*(i/2);
       orbit::hero(x,y,pages[menuPage][i]);
     }
-    ui::focus(ox+1+32*(row%2),11+31*(row/2),30,30);
+    ui::focus(ox+2+32*(row%2),12+28*(row/2),28,28);
+    ui::heading(ox,100,APP_NAMES[id]);
   }else{
+    // At either end of the animation leave air around the status and focus.
     for(int d=-1;d<=1;d+=2){
-      int item=pages[menuPage][(row+d+count)%count],y=(d<0?17:92)+int(slide/2);
+      int item=pages[menuPage][(row+d+count)%count],y=(d<0?17:91)+int(slide/4);
       orbit::icon(ox+6,y,item);
       ui::text(ox+23,y+3,APP_NAMES[item]);
     }
-    orbit::hero(ox+20,37+int(slide*0.55f),id);
+    orbit::hero(ox+20,37+int(slide/3),id);
     ui::heading(ox,72,APP_NAMES[id]);
     int pad=btnState[4]?6:2;
     ui::focus(ox+pad,67,64-2*pad,17);
+    ui::marker(ox+17,109,row,count,31);
   }
   ui::tab(ox,117,menuPage?"GAMES":"TOOLS");
 }
 
 void drawMenu(int ox) {
   if(info){
-    ui::title(ox,"TRXN OS");
-    ui::center(ox,23,"ESP32-C3");
-    ui::center(ox,37,"160 MHz");
-    ui::center(ox,51,"4 MB Flash");
-    ui::center(ox,73,"Free heap");
+    ui::title(ox,"SYSTEM");
+    ui::center(ox,21,"ESP32-C3");
+    ui::center(ox,33,"160 MHz");
+    ui::center(ox,45,"4 MB Flash");
+    display.drawFastHLine(ox+14,58,36,WHITE);
 #ifdef ARDUINO_ARCH_ESP32
-    ui::center(ox,86,String(int(ESP.getFreeHeap()/1024))+" KiB");
+    ui::caption(ox,65,"FREE HEAP");
+    ui::center(ox,74,String(int(ESP.getFreeHeap()/1024))+" KiB");
 #else
-    ui::center(ox,86,"Simulator");
+    ui::caption(ox,65,"RUNNING IN");
+    ui::center(ox,74,"Simulator");
+#endif
+    ui::caption(ox,90,"STORAGE");
+#ifdef ARDUINO_ARCH_ESP32
+    ui::center(ox,99,haveStorage?"EEPROM":"RAM only");
+#else
+    ui::center(ox,99,"Test RAM");
 #endif
     ui::back(ox);
     return;
@@ -1894,13 +2207,15 @@ void drawMenu(int ox) {
     bool states[]={motion,lowLight,autoDim,false,theme!=0};
     for(int i=0;i<6;i++){
       int y=21+i*16;
-      ui::text(ox+3,y,labels[i]);
-      if(i==3)orbit::symbol(ox+51,y-2,orbit::Retry);
-      else if(i==5)orbit::symbol(ox+51,y-2,orbit::Play);
-      else ui::toggle(ox+48,y-1,states[i]);
+      ui::text(ox+4,y,labels[i]);
+      if(i==3)orbit::symbol(ox+49,y-2,orbit::Retry);
+      else if(i==5)orbit::symbol(ox+49,y-2,orbit::Play);
+      else ui::toggle(ox+47,y-1,states[i]);
     }
     ui::focus(ox+1,17+settingRow*16,62,15);
-    ui::back(ox);
+    ui::arrow(ox+4,120,-1,0);
+    ui::label(ox+10,118,"BACK");
+    ui::label(ox+35,118,settingRow==5?"OK OPEN":settingRow==3?"OK NEXT":"OK SET");
     return;
   }
   launcher(ox,layout);
@@ -1929,67 +2244,99 @@ void clockTrack(int x,int y,int filled,int segments,int pitch){
   }
 }
 
+void drawChrono(int ox){
+  uint32_t value=stopwatchMs();
+  bool limit=value==UINT32_MAX;
+  unsigned hours=value/3600000;
+  char buf[16];
+  if(hours){
+    // Leave room for all 1193 hours and keep the dial in minutes:seconds.
+    ui::label(ox+2,24,limit?"LIMIT":stopRunning?"RUNNING":"PAUSED");
+    snprintf(buf,sizeof(buf),"%uh",hours);
+    ui::text(ox+62-6*int(strlen(buf)),23,buf);
+  }else ui::center(ox,23,stopRunning?"Running":value?"Paused":"Ready");
+  dial(ox,37,value/60000%60,value/1000%60);
+  clockTrack(ox+4,64,(value/100)%10,10,3);
+  display.fillRect(ox+41,67,2,2,WHITE);
+  ui::smallPair(ox+46,61,value/10%100);
+  if(lapMs){
+    unsigned lapHours=lapMs/3600000;
+    if(lapHours)snprintf(buf,sizeof(buf),"LAP %uH",lapHours);
+    else strcpy(buf,"LAP");
+    ui::caption(ox,74,buf);
+    snprintf(buf,sizeof(buf),"%02u:%02u.%02u",unsigned(lapMs/60000%60),
+             unsigned(lapMs/1000%60),unsigned(lapMs/10%100));
+    ui::center(ox,83,buf);
+  }
+  if(limit)ui::action(ox,97,"Reset",orbit::Retry);
+  else{
+    ui::action(ox,97,stopRunning?"Pause":value?"Resume":"Start",stopRunning?orbit::Pause:orbit::Play);
+    if(stopRunning || value)ui::hint(ox,119,stopRunning?"LAP":"RESET",0,stopRunning?-1:1);
+  }
+}
+
 void drawTime(int ox) {
   static const char *const titles[]={"CLOCK","CHRONO","SET","TIMER"};
   ui::clockHeader(ox,titles[clockPage],clockPage);
   if(clockPage==3){
-    uint32_t ms=timerLeft(), left=(ms+999)/1000;
+    uint32_t ms=timerLeft(),left=(ms+999)/1000;
     uint32_t span=minutesSet*60000u;
     int filled=(ms*14u+span-1)/span;
-    ui::caption(ox,25,counting?"COUNTDOWN":!left?"TIME UP":ms<span?"PAUSED":"READY");
-    dial(ox,39,left/60,left%60);
-    clockTrack(ox+4,67,filled,14,4);
-    ui::label(ox+10,84,"PRESET");
-    ui::smallPair(ox+38,82,minutesSet);
-    ui::action(ox,99,counting?"Pause":!left?"Reset":ms<span?"Resume":"Start",counting?orbit::Pause:left?orbit::Play:orbit::Retry);
-    if(!counting && left){
-      ui::arrow(ox+15,123,0,-1);
-      ui::arrow(ox+23,123,0,1);
-      ui::label(ox+31,121,"MIN");
+    if(!left)ui::heading(ox,23,"TIME UP");
+    else ui::center(ox,23,counting?"Running":ms<span?"Paused":"Ready");
+    dial(ox,37,left/60,left%60);
+    clockTrack(ox+4,64,filled,14,4);
+    ui::label(ox+10,81,"PRESET");
+    ui::smallPair(ox+38,79,minutesSet);
+    ui::action(ox,97,!left?"Reset":counting?"Pause":ms<span?"Resume":"Start",
+               !left?orbit::Retry:counting?orbit::Pause:orbit::Play);
+    if(!counting){
+      if(minutesSet==1 || minutesSet==99)ui::hint(ox,119,"MINUTES",0,minutesSet==1?-1:1);
+      else{
+        ui::arrow(ox+11,121,0,-1);
+        ui::arrow(ox+20,121,0,1);
+        ui::label(ox+28,119,"MINUTES");
+      }
     }
     return;
   }
-  if(clockPage==1){
-    uint32_t value=stopwatchMs();
-    ui::caption(ox,25,stopRunning?"RUNNING":value?"PAUSED":"READY");
-    dial(ox,39,(value/60000)%100,(value/1000)%60);
-    clockTrack(ox+3,67,(value/100)%10,10,4);
-    display.drawPixel(ox+43,71,WHITE);
-    ui::smallPair(ox+47,64,value/10%100);
-    if(lapMs){
-      char buf[18];
-      snprintf(buf,sizeof(buf),"LAP %02u:%02u.%02u",unsigned(lapMs/60000%100),
-               unsigned(lapMs/1000%60),unsigned(lapMs/10%100));
-      ui::caption(ox,85,buf);
-    }
-    ui::action(ox,99,stopRunning?"Pause":value?"Resume":"Start",stopRunning?orbit::Pause:orbit::Play);
-    ui::hint(ox,121,stopRunning?"LAP":"RESET",0,stopRunning?-1:1);
-    return;
-  }
+  if(clockPage==1){drawChrono(ox);return;}
   if(clockPage==2){
     int x=editPart?34:0;
-    ui::caption(ox,25,editPart?"MINUTES":"HOURS");
-    ui::arrow(ox+x+14,42,0,-1);
-    dial(ox,53,editHr,editMn);
-    ui::focus(ox+x+1,49,28,28);
-    ui::arrow(ox+x+14,84,0,1);
-    ui::action(ox,99,editPart?"Save":"Next",editPart?orbit::Check:orbit::Play);
+    ui::center(ox,23,editPart?"Minutes":"Hours");
+    ui::arrow(ox+x+14,41,0,-1);
+    dial(ox,52,editHr,editMn);
+    ui::focus(ox+x+1,48,28,28);
+    ui::arrow(ox+x+14,83,0,1);
+    ui::action(ox,97,editPart?"Save":"Next",editPart?orbit::Check:orbit::Play);
     return;
   }
+
+  if(wifiTimeSynced)ui::label(ox+50,12,"NTP");
+  static const uint16_t stopwatch[] PROGMEM={
+    0x038,0x010,0x07d,0x082,0x111,0x111,0x119,0x101,0x101,0x082,0x07c
+  };
+  ui::arrow(ox+7,120,0,-1);
+  ui::label(ox+14,118,"FACE");
+  ui::label(ox+38,118,"OK");
+  ui::focus(ox+36,116,11,9);
+  calcui::stamp(ox+51,114,stopwatch,9,11);
   if(digital){
-    orbit::pair(ox,22,hr);
-    orbit::pair(ox,62,mn);
-    clockTrack(ox+2,104,(sc+4)/5,12,5);
-    ui::label(ox+12,119,wifiTimeSynced?"NTP":"SEC");
-    ui::smallPair(ox+39,117,sc);
+    orbit::pair(ox,21,hr);
+    orbit::pair(ox,60,mn);
+    clockTrack(ox+3,103,(sc+4)/5,12,3);
+    ui::smallPair(ox+43,101,sc);
+    display.drawLine(ox+59,101,ox+59,103,WHITE);
+    display.drawLine(ox+61,101,ox+61,103,WHITE);
     return;
   }
   int cx=ox+31,cy=53;
   for(int i=0;i<24;i++){
     int x=cx+dialOffset(i,28),y=cy-dialOffset(i+6,28);
-    if(i%6==0)
-      display.drawLine(cx+dialOffset(i,25),cy-dialOffset(i+6,25),x,y,WHITE);
-    else display.drawPixel(x,y,WHITE);
+    if(i%2==0){
+      int inner=i%6==0?24:26;
+      display.drawLine(cx+dialOffset(i,inner),cy-dialOffset(i+6,inner),x,y,WHITE);
+    }else display.drawPixel(x,y,WHITE);
   }
   float a=(hr%12+mn/60.f)*PI/6,b=(mn+sc/60.f)*PI/30,c=sc*PI/30;
   int dx=roundf(14*sinf(a)),dy=-roundf(14*cosf(a));
@@ -1997,12 +2344,10 @@ void drawTime(int ox) {
     int x=cx+(abs(dx)<abs(dy)?i:0),y=cy+(abs(dx)<abs(dy)?0:i);
     display.drawLine(x,y,x+dx,y+dy,WHITE);
   }
-  display.drawLine(cx,cy,cx+roundf(22*sinf(b)),cy-roundf(22*cosf(b)),WHITE);
-  display.drawCircle(cx+roundf(22*sinf(c)),cy-roundf(22*cosf(c)),1,WHITE);
+  display.drawLine(cx,cy,cx+roundf(21*sinf(b)),cy-roundf(21*cosf(b)),WHITE);
+  display.drawCircle(cx+roundf(21*sinf(c)),cy-roundf(21*cosf(c)),1,WHITE);
   display.fillCircle(cx,cy,2,WHITE);
   dial(ox,89,hr,mn);
-  if(wifiTimeSynced)ui::caption(ox,119,"NTP SYNC");
-  else ui::hint(ox,119,"DIGITAL",0,-1);
 }
 
 void drawCalc(int ox) {
@@ -2011,43 +2356,53 @@ void drawCalc(int ox) {
     ui::marker(ox+12,12,historyCount-1-historyPos,historyCount,41);
     int count=min(3,historyCount);
     int first=constrain(historyPos-1,0,historyCount-count);
-    int start=18+(3-count)*13;
+    int start=18+(3-count)*15;
     for(int row=0;row<count;row++){
       int index=first+count-1-row;
-      int y=start+row*26;
+      int y=start+row*31;
       const Calculation &item=history[index];
-      int len=min(15,int(strlen(item.expression)));
-      calcui::expression(ox+2+4*len,y+4,item.expression,15);
+      calcui::formula(ox,y+3,item.expression,true);
       if(strlen(item.result)<=7){
-        display.fillRect(ox+4,y+15,6,1,WHITE);
-        display.fillRect(ox+4,y+18,6,1,WHITE);
+        display.fillRect(ox+4,y+19,6,1,WHITE);
+        display.fillRect(ox+4,y+22,6,1,WHITE);
       }
-      calcui::readout(ox+61,y+21,item.result,false);
+      calcui::answer(ox+61,y+25,item.result);
     }
-    ui::focus(ox+1,start+(first+count-1-historyPos)*26,62,24);
-    ui::action(ox,98,"Use",orbit::Check);
-    ui::hint(ox,119,"BACK",-1,0);
+    ui::focus(ox,start+(first+count-1-historyPos)*31,64,29);
+    ui::arrow(ox+5,120,-1,0);
+    ui::label(ox+11,118,"BACK");
+    ui::label(ox+35,118,"OK USE");
+    display.drawRoundRect(ox+33,116,11,9,2,WHITE);
     return;
   }
   int top=calcui::top(cEng);
   char work[18];
   const char* line=nullptr;
-  if(oper){
+  bool error=!strcmp(dv,"ERR");
+  if(error)line=failedExpression;
+  else if(oper){
     snprintf(work,sizeof(work),"%s%c",op1,oper);
     line=work;
   }else if(resultEntry>=0){
     line=history[resultEntry].expression;
   }
-  if(!line || strlen(line)<=10)ui::label(ox+2,2,cEng?"RAD":"CALC");
-  if(line)calcui::expression(ox+62,2,line,15);
-  else if(historyCount){
-    calcui::recall(ox+46,1);
+  if(!line || strlen(line)<=9)ui::text(ox+2,1,cEng?"RAD":"CALC");
+  bool wrapped=line && calcui::formula(ox,3,line,false);
+  if(!line && historyCount){
+    if(cRow==0)ui::arrow(ox+30,4,0,-1);
+    ui::label(ox+37,2,"HIST");
     calcui::stamp(ox+57,2,calcui::small[historyCount],3,5);
   }
-  if(!strcmp(dv,"ERR")){
-    ui::center(ox,cEng?13:22,calcError);
-    ui::focus(ox+3,cEng?9:18,58,15);
-  }else calcui::value(ox,top-5,cEng?2:3,dv);
+  if(error){
+    int y=cEng?(wrapped?19:13):21;
+    const char* reason=!strcmp(calcError,"Div zero")?"Div by 0":
+                       !strcmp(calcError,"Range")?"Overflow":
+                       failedExpression[0]=='v'?"Use >= 0":calcError;
+    ui::center(ox,y,reason);
+    ui::focus(ox+3,y-3,58,13);
+    if(!cEng)ui::caption(ox,35,"AC TO CLEAR");
+  }else if(cEng && wrapped)calcui::answer(ox+62,26,dv);
+  else calcui::value(ox,top-5,cEng?2:3,dv);
   for(byte r=0;r<cMaxRows;r++)for(byte c=0;c<4;c++)
     calcui::legend(ox+calcui::keyX(c),calcui::keyY(r,cEng),CALC_KEYS[r+!cEng][c]);
   bool press=btnState[4] || (motion && btnPressTime[4] && uint32_t(millis()-btnPressTime[4])<90);
@@ -2059,7 +2414,13 @@ void drawRacer(int ox) {
   if(rGameOver||paused){
     arcade::road(ox,int(roadOffset));
     arcade::panel(ox,M_RACER,rScore,paused,"CRASH");
-    display.drawBitmap(ox+24,110,arcade::coupe,16,15,WHITE);
+    if(paused){
+      ui::arrow(ox+5,117,0,-1);
+      ui::label(ox+10,115,"GAS");
+      ui::arrow(ox+32,117,0,1);
+      ui::label(ox+38,115,"BRAKE");
+    }else if(raceRecord)ui::caption(ox,115,"NEW BEST");
+    else display.drawBitmap(ox+24,110,arcade::coupe,16,15,WHITE);
     return;
   }
   arcade::road(ox,int(roadOffset));
@@ -2071,17 +2432,17 @@ void drawRacer(int ox) {
   display.fillRect(x-9,107,18,17,BLACK);
   display.drawBitmap(x-8,108,arcade::coupe,16,15,WHITE);
   if(!startingRace){
-    if(btnState[1]){
+    if(raceControls&2){
       display.drawFastHLine(x-7,117,4,WHITE);
       display.drawFastHLine(x+3,117,4,WHITE);
     }
-    else if(btnState[0]){
+    else if(raceControls&1){
       display.drawLine(x-5,123,x-6,127,WHITE);
       display.drawLine(x+4,123,x+5,127,WHITE);
       display.drawPixel(x-4,124,WHITE);
       display.drawPixel(x+3,124,WHITE);
     }
-    int direction=btnState[3]-btnState[2];
+    int direction=bool(raceControls&8)-bool(raceControls&4);
     if(direction){
       int tip=x+direction*11;
       display.drawLine(tip-direction*2,111,tip,113,WHITE);
@@ -2091,16 +2452,6 @@ void drawRacer(int ox) {
 }
 
 namespace ui {
-inline void confirm(int ox,const char *name,bool yes){
-  ui::heading(ox,5,"DELETE");
-  display.drawFastHLine(ox+3,17,58,WHITE);
-  int travel=yes?32:0;
-  orbit::symbol(ox+27,33-travel/16,orbit::Trash);
-  ui::center(ox,53,ui::ticker(name,10));
-  ui::caption(ox,69,"CANNOT UNDO");
-  ui::text(ox+10,92,"No");ui::text(ox+39,92,"Yes");
-  ui::focus(ox+1+travel,87,30,17);
-}
 inline void keyboard(int ox,bool password){
   int pitch=password?18:12, step=password?18:11;
   int left=ox+(password?5:3),top=password?28:37;
@@ -2117,7 +2468,7 @@ inline void keyboard(int ox,bool password){
       else key=wifiKey(r,c);
       if((r<3 || (r==3 && c==1)) && key)
         display.drawFastHLine(x+4,y+h-2,w-8,WHITE);
-      if(r<3 && key>='0' && key<='9'){
+      if(key>='0' && key<='9'){
         calcui::stamp(x+5,y+4,calcui::digits[key-'0'],6,8);
         continue;
       }
@@ -2143,6 +2494,87 @@ inline void keyboard(int ox,bool password){
 }
 
 namespace wifiui {
+// Russian letters in UTF-8 order, А..Я, а..я, Ё and ё. The default GFX
+// font is byte-oriented. These 5x7 cuts use its six-pixel advance.
+const byte cyrillic[][7] PROGMEM={
+  {14,17,17,31,17,17,17},{31,16,16,30,17,17,30},{30,17,17,30,17,17,30},{31,16,16,16,16,16,16},
+  {6,10,10,10,10,31,17},{31,16,16,30,16,16,31},{21,21,21,14,21,21,21},{14,17,1,6,1,17,14},
+  {17,17,19,21,25,17,17},{10,4,17,19,21,25,17},{17,18,20,24,20,18,17},{7,9,9,9,9,9,17},
+  {17,27,21,21,17,17,17},{17,17,17,31,17,17,17},{14,17,17,17,17,17,14},{31,17,17,17,17,17,17},
+  {30,17,17,30,16,16,16},{14,17,16,16,16,17,14},{31,4,4,4,4,4,4},{17,17,17,15,1,17,14},
+  {4,14,21,21,21,14,4},{17,17,10,4,10,17,17},{18,18,18,18,18,31,1},{17,17,17,15,1,1,1},
+  {21,21,21,21,21,21,31},{21,21,21,21,21,31,1},{24,8,8,14,9,9,14},{17,17,17,25,21,21,25},
+  {16,16,16,30,17,17,30},{14,17,1,7,1,17,14},{18,21,21,29,21,21,18},{15,17,17,15,5,9,17},
+  {0,0,14,1,15,17,15},{3,12,16,30,17,17,14},{0,0,30,17,30,17,30},{0,0,31,16,16,16,16},
+  {0,0,6,10,10,31,17},{0,0,14,17,31,16,14},{0,0,21,21,14,21,21},{0,0,30,1,6,1,30},
+  {0,0,17,19,21,25,17},{10,4,17,19,21,25,17},{0,0,17,18,28,18,17},{0,0,7,9,9,9,17},
+  {0,0,17,27,21,17,17},{0,0,17,17,31,17,17},{0,0,14,17,17,17,14},{0,0,31,17,17,17,17},
+  {0,0,30,17,17,30,16},{0,0,14,17,16,17,14},{0,0,31,4,4,4,4},{0,0,17,17,15,1,14},
+  {4,4,14,21,21,14,4},{0,0,17,10,4,10,17},{0,0,18,18,18,31,1},{0,0,17,17,15,1,1},
+  {0,0,21,21,21,21,31},{0,0,21,21,21,31,1},{0,0,24,8,14,9,14},{0,0,17,17,25,21,25},
+  {0,0,16,16,30,17,30},{0,0,14,1,7,1,14},{0,0,18,21,29,21,18},{0,0,15,17,15,9,17},
+  {10,0,31,16,30,16,31},{10,0,14,17,31,16,14}
+};
+
+struct Name {
+  byte glyphs[32];
+  int length=0;
+  explicit Name(const String &raw){
+    if(!raw.length()){
+      memcpy(glyphs,"Hidden",6);
+      length=6;
+      return;
+    }
+    // Never pass control bytes (especially CR/LF) to GFX Print. Decode one
+    // display cell at a time without allocating or modifying the target SSID.
+    for(size_t i=0;i<raw.length() && length<32;){
+      byte c=raw[i++];
+      byte glyph='?';
+      if(c>=32 && c<127)glyph=c;
+      else if(c>=0xc2 && c<=0xf4){
+        int extra=c<0xe0?1:c<0xf0?2:3;
+        while(extra-- && i<raw.length() && (raw[i]&0xc0)==0x80){
+          byte next=raw[i++];
+          if(c==0xd0 || c==0xd1){
+            int cp=((c&31)<<6)|(next&63);
+            if(cp>=0x410 && cp<=0x44f)glyph=128+cp-0x410;
+            else if(cp==0x401 || cp==0x451)glyph=cp==0x401?192:193;
+          }
+        }
+      }
+      glyphs[length++]=glyph;
+    }
+  }
+
+  void draw(int x,int y,int start,int count)const{
+    for(int i=start;i<start+count;i++,x+=6){
+      byte c=glyphs[i];
+      if(c>=128)calcui::stamp(x,y,cyrillic[c-128],5,7);
+      else if(c==' ' && (!i || i==length-1 || glyphs[i-1]==' '))display.drawPixel(x+2,y+5,WHITE);
+      else{display.setCursor(x,y);display.print(char(c));}
+    }
+  }
+
+  // Keep the suffix visible even with Motion off, e.g. Office…24 vs Office…50.
+  void compact(int x,int y,int width)const{
+    if(length<=width){draw(x,y,0,length);return;}
+    int tail=width/3,head=width-tail-1;
+    draw(x,y,0,head);
+    for(int k=0;k<5;k+=2)display.drawPixel(x+head*6+k,y+6,WHITE);
+    draw(x+(head+1)*6,y,length-tail,tail);
+  }
+
+  // Balance up to four lines in a 34 px panel, including all 32 SSID bytes.
+  void full(int ox,int center)const{
+    int lines=(length+9)/10,cols=(length+lines-1)/lines;
+    int y=center-3-(lines-1)*9/2;
+    for(int i=0;i<length;i+=cols,y+=9){
+      int chars=min(cols,length-i);
+      draw(ox+32-chars*3,y,i,chars);
+    }
+  }
+};
+
 void header(int ox,const char *detail){
   ui::text(ox+3,4,"Wi-Fi");
   ui::label(ox+62-4*strlen(detail),5,detail);
@@ -2167,6 +2599,51 @@ void radio(int ox,int y,int count,bool offline=false){
     display.drawLine(ox+17,y-28,ox+48,y+3,WHITE);
   }
 }
+
+void accessPoint(int ox,bool compact){
+  if(!isWifiApStarted){ui::caption(ox,118,"CLOCK AP OFF");return;}
+  if(compact)ui::label(ox+3,118,"AP");
+  else ui::caption(ox,106,"CLOCK AP KEY");
+  ui::text(ox+(compact?14:8),117,setupPassword);
+}
+
+void strength(int ox,int y,int rssi){
+  char db[12];
+  snprintf(db,sizeof(db),"%d DBM",rssi);
+  ui::signal(ox+8,y,signalLevel(rssi));
+  ui::label(ox+24,y+2,db);
+}
+
+void list(int ox){
+  char pos[9];
+  snprintf(pos,sizeof(pos),"%d/%d",wSel+1,wCt);
+  header(ox,pos);
+  int first=(wSel/3)*3,rows=min(3,wCt-first);
+  for(int row=0;row<rows;row++){
+    int y=19+row*17;
+    const WifiNet &net=wNet[first+row];
+    Name name(net.ssid);
+    int width=net.locked?6:7;
+    name.compact(ox+4,y+4,width);
+    if(net.locked)orbit::symbol(ox+40,y+3,orbit::Lock);
+    ui::signal(ox+50,y+4,signalLevel(net.rssi));
+    if(first+row!=wSel)continue;
+    ui::focus(ox+2,y,60,15);
+
+    // Keep the entire selection readable before OK. The rows never scroll
+    // under the cursor, and keys, signal bars and text occupy separate lanes.
+    int center=(19+17*rows+104)/2;
+    if(!net.ssid.length())ui::center(ox,center-10,"No SSID");
+    else if(name.length<=width)ui::center(ox,center-10,net.locked?"Secured":"Open");
+    else name.full(ox,center-(name.length<=20?6:0));
+    if(name.length<=20)strength(ox,center+7,net.rssi);
+  }
+  display.drawFastHLine(ox+3,18+17*rows,58,WHITE);
+  ui::arrow(ox+4,110,-1,0);
+  ui::label(ox+10,108,"SCAN");
+  ui::label(ox+34,108,!wNet[wSel].ssid.length()?"OK SCAN":wNet[wSel].locked?"OK KEY":"OK JOIN");
+  accessPoint(ox,true);
+}
 }
 
 void drawWifi(int ox) {
@@ -2175,122 +2652,108 @@ void drawWifi(int ox) {
     bool joining=wSt==W_CONNECTING;
     wifiui::header(ox,"");
     int count=motion?1+(millis()/240)%3:3;
-    wifiui::radio(ox,62,count);
-    ui::heading(ox,77,joining?"JOINING":"SCANNING");
+    wifiui::radio(ox,joining?49:62,count);
+    ui::heading(ox,joining?59:77,joining?"JOINING":"SCANNING");
     if(joining){
-      ui::center(ox,92,ui::ticker(wNet[wSel].ssid,10));
-      ui::meter(ox,111,uint32_t(millis())-wTm,16000);
+      wifiui::Name(wNet[wSel].ssid).full(ox,87);
+      ui::meter(ox,113,uint32_t(millis()-wTm),16000);
     }
     return;
   }
-  if(wSt==W_LIST){
-    char pos[9]="0/0";
-    if(wCt)snprintf(pos,sizeof(pos),"%d/%d",wSel+1,wCt);
-    wifiui::header(ox,pos);
-    if(!wCt){
-      wifiui::radio(ox,62,3,true);
-      ui::center(ox,74,"None found");
-    }
-    int first=(wSel/4)*4;
-    for(int i=first;i<min(first+4,wCt);++i){
-      int y=19+(i-first)*17;
-      const WifiNet &net=wNet[i];
-      if(net.locked)orbit::symbol(ox+40,y+3,orbit::Lock);
-      int width=net.locked?6:7;
-      ui::text(ox+4,y+4,
-        !net.ssid.length()?String("Hidden"):i==wSel?ui::ticker(net.ssid,width):net.ssid.substring(0,width));
-      ui::signal(ox+50,y+4,signalLevel(net.rssi));
-      if(i==wSel)ui::focus(ox+2,y,60,15);
-    }
-    ui::hint(ox,91,"RESCAN",-1,0);
-    if(isWifiApStarted){
-      display.drawFastHLine(ox+3,101,58,WHITE);
-      ui::caption(ox,106,"CLOCK AP KEY");
-      ui::center(ox,117,setupPassword);
-    }
+  if((wSt==W_LIST && !wCt) || (wSt==W_FAILED && wSel>=wCt)){
+    bool empty=wSt==W_LIST;
+    wifiui::header(ox,empty?"EMPTY":"OFFLINE");
+    wifiui::radio(ox,54,3,true);
+    ui::center(ox,66,empty?"None found":wifiError);
+    ui::action(ox,81,"Rescan",orbit::Retry);
+    wifiui::accessPoint(ox,false);
     return;
   }
+  if(wSt==W_LIST){wifiui::list(ox);return;}
+  wifiui::Name name(wNet[wSel].ssid);
   if(wSt==W_KEYBOARD){
-    ui::center(ox,1,ui::ticker(wNet[wSel].ssid,10));
+    name.compact(ox+32-min(10,name.length)*3,2,10);
     int len=strlen(wPwd);
     char counter[7];
     snprintf(counter,sizeof(counter),"%d/63",len);
-    ui::label(ox+62-4*strlen(counter),16,counter);
-    int dots=min(8,len);
-    for(int i=0;i<dots;i++)display.fillCircle(ox+4+4*i,18,1,WHITE);
-    if(!motion || (millis()/350)%2==0)display.fillRect(ox+4+4*dots,15,1,7,WHITE);
+    ui::text(ox+62-6*strlen(counter),14,counter);
+    int dots=min(6,len);
+    for(int i=0;i<dots;i++)display.fillCircle(ox+4+4*i,17,1,WHITE);
+    if(len<63 && (!motion || (millis()/350)%2==0))display.fillRect(ox+4+4*dots,14,1,7,WHITE);
     display.drawFastHLine(ox+3,24,58,WHITE);
     ui::keyboard(ox,true);
-    ui::marker(ox+16,117,vkPage,KEY_PAGES,32);
-    const char *hint=vkR==4?(vkC==1?"CANCEL":"CHANGE PAGE"):
-                     vkR==3 && vkC!=1?(vkC?"CONNECT":"ERASE"):"PAGES BELOW";
-    ui::caption(ox,121,hint);
+    ui::marker(ox+16,116,vkPage,KEY_PAGES,32);
+    char page[14];
+    snprintf(page,sizeof(page),"PAGE %d/%d",vkPage+1,KEY_PAGES);
+    const char *hint=vkR==4?(vkC==1?"OK CANCEL":vkC?"NEXT PAGE":"PREV PAGE"):
+                     vkR==3 && vkC!=1?(vkC?(len?"OK CONNECT":"ENTER KEY"):"OK ERASE"):
+                     len==63?"KEY FULL":wifiKey(vkR,vkC)==' '?"OK SPACE":page;
+    ui::caption(ox,120,hint);
     return;
   }
   if(wSt==W_CONNECTED){
-    int rssi=WiFi.RSSI();
     wifiui::header(ox,"ONLINE");
-    ui::center(ox,24,ui::ticker(wNet[wSel].ssid,10));
-    ui::signal(ox+6,39,signalLevel(rssi));
-    char db[12];
-    snprintf(db,sizeof(db),"%d DBM",rssi);
-    ui::label(ox+23,41,db);
-    display.drawFastHLine(ox+3,53,58,WHITE);
-    ui::caption(ox,61,"IP ADDRESS");
+    name.full(ox,36);
+    wifiui::strength(ox,58,WiFi.RSSI());
+    display.drawFastHLine(ox+3,69,58,WHITE);
+    ui::caption(ox,74,"IP ADDRESS");
     String ip=WiFi.localIP().toString();
-    if(ip.length()<=10)ui::center(ox,72,ip);
-    else ui::caption(ox,73,ip.c_str());
-    ui::caption(ox,92,wifiTimeSynced?"TIME OK":"TIME WAIT");
+    if(ip.length()<=10)ui::center(ox,82,ip);
+    else ui::caption(ox,83,ip.c_str());
+    ui::caption(ox,95,wifiTimeSynced?"TIME OK":"TIME WAIT");
     ui::action(ox,105,"Scan",orbit::Retry);
     return;
   }
   wifiui::header(ox,"OFFLINE");
-  wifiui::radio(ox,60,3,true);
-  ui::center(ox,69,wifiError);
-  if(wSel<wCt)ui::center(ox,82,ui::ticker(wNet[wSel].ssid,10));
+  orbit::symbol(ox+27,23,orbit::Error);
+  ui::center(ox,40,wifiError);
+  name.full(ox,71);
   ui::action(ox,96,"Retry",orbit::Retry);
   ui::hint(ox,120,"RESCAN",-1,0);
 }
 
 void tetrisSummary(int ox){
+  // The score appears once. Leave the well and its preview for live play.
+  ui::title(ox,"TETRIS");
   if(paused){
-    display.fillRect(ox+25,34,5,10,WHITE);
-    display.fillRect(ox+34,34,5,10,WHITE);
-    display.drawPixel(ox+25,38,BLACK);
-    display.drawPixel(ox+38,38,BLACK);
-  }else{
-    // Use the well's cell proportions for the game-over piece.
-    display.fillRect(ox+29,34,5,4,WHITE);
-    for(int x:{23,29,35})display.fillRect(ox+x,39,5,4,WHITE);
-  }
-  ui::heading(ox,50,paused?"PAUSED":"GAME OVER");
-  ui::caption(ox,62,"SCORE");
-  char value[12];
-  int digits=snprintf(value,sizeof(value),"%d",tSc);
+    for(int x:{8,13})display.fillRect(ox+x,22,3,9,WHITE);
+    ui::heading(ox+6,23,"PAUSED");
+  }else ui::heading(ox,23,"GAME OVER");
+  ui::caption(ox,39,"SCORE");
+  char value[11];
+  int digits=snprintf(value,sizeof(value),"%d",max(0,tSc));
   if(digits<=4){
     int x=ox+(67-digits*15)/2;
-    for(int i=0;i<digits;i++)calcui::stamp(x+i*15,70,calcui::large[value[i]-'0'],12,20);
+    for(int i=0;i<digits;i++)calcui::stamp(x+i*15,48,calcui::large[value[i]-'0'],12,20);
   }else{
     int pitch=digits>8?5:7;
-    calcui::readout(ox+(63+digits*pitch)/2,87,value,true);
+    calcui::readout(ox+(63+digits*pitch)/2,64,value,true);
   }
-  char lines[16];
-  snprintf(lines,sizeof(lines),"LINES %d",tSc/10);
-  ui::caption(ox,96,lines);
+  ui::label(ox+3,75,"BEST");
+  arcade::counter(ox+22,73,39,hiTetris,true);
+  ui::label(ox+3,85,"LINES");
+  arcade::counter(ox+24,83,37,tSc/10,true);
+  ui::label(ox+3,95,"LEVEL");
+  arcade::counter(ox+24,93,37,1+tSc/50,true);
   ui::action(ox,106,paused?"Resume":"Retry",paused?orbit::Play:orbit::Retry);
 }
 
 void drawTetris(int ox) {
+  if(tDead || paused){
+    tetrisSummary(ox);
+    return;
+  }
   arcade::score(ox,arcade::BRICKS,tSc,hiTetris);
+  bool stacked=tSc>=100000 || hiTetris>=100000;
   char level[6];
   snprintf(level,sizeof(level),"LV %02d",constrain(1+tSc/50,1,99));
-  ui::label(ox+2,13,level);
+  ui::label(ox+2,stacked?19:13,tSc>=4950?"LV99+":level);
   // One short bar per cleared row, five rows to advance a level.
   for(int n=0;n<5;n++){
     int h=n<(tSc/10)%5?3:1;
-    display.fillRect(ox+2+n*4,23-h,3,h,WHITE);
+    display.fillRect(ox+(stacked?24:2)+n*4,23-h,3,h,WHITE);
   }
-  ui::label(ox+26,15,"NEXT");
+  if(!stacked)ui::label(ox+26,15,"NEXT");
   uint16_t next=TET[tNext][0];
   int left=4,right=0,top=4,bottom=0;
   for(int n=0;n<16;n++)if(next&(0x8000>>n)){
@@ -2307,10 +2770,6 @@ void drawTetris(int ox) {
   display.drawLine(ox,26,ox,125,WHITE);
   display.drawLine(ox+62,26,ox+62,125,WHITE);
   display.drawLine(ox+1,126,ox+61,126,WHITE);
-  if(tDead || paused){
-    tetrisSummary(ox);
-    return;
-  }
 
   // Recessed blocks keep the stack quieter than the connected falling piece.
   static const byte tiles[][4] PROGMEM={
@@ -2341,16 +2800,14 @@ void drawTetris(int ox) {
     if(shape&(cell>>4))display.fillRect(x+1,y+4,3,1,WHITE);
   }
 
-  // A short centre-out sparkle leaves the compacted rows visible.
+  // Draw only in the gutter, so flashes cannot be mistaken for new blocks.
   uint32_t age=uint32_t(millis())-tFlash;
   if(motion && age<210 && tRows){
     for(int r=0;r<20;r++)if(tRows&(1u<<r)){
       int radius=age*27/210;
       for(int side:{-1,1}){
         int x=ox+31+side*radius;
-        display.fillRect(x-2,27+r*5,5,2,WHITE);
-        display.drawPixel(x,26+r*5,WHITE);
-        display.drawPixel(x,29+r*5,WHITE);
+        display.fillRect(x-2,30+r*5,5,1,WHITE);
       }
     }
   }
@@ -2385,19 +2842,56 @@ void snakeTitle(int ox){
   }
   int bob=motion && millis()%1200<500?1:0;
   display.drawBitmap(ox+22,63+bob,arcade::apple,6,7,WHITE);
-  ui::heading(ox,18,"SNAKE");
+  ui::title(ox,"SNAKE");
+  char best[16];
+  snprintf(best,sizeof(best),"BEST %d",max(0,hiSnake));
+  ui::caption(ox,21,best);
   ui::action(ox,94,"Start",orbit::Play);
-  ui::caption(ox,118,"+2 FIRST 5 SEC");
+  ui::caption(ox,118,"+2 IN 5 SEC");
 }
 
-int snakePeriod(){return max(72,230-snkScore*5);}
-void snakeScore(int ox){
-  static const byte crown[] PROGMEM={0x92,0xba,0xfe,0x7c,0x7c};
-  display.drawBitmap(ox+2,1,arcade::apple,6,7,WHITE);
-  display.drawBitmap(ox+34,2,crown,8,5,WHITE);
-  calcui::expression(ox+28,2,String(snkScore).c_str(),5);
-  calcui::expression(ox+62,2,String(hiSnake).c_str(),5);
-  display.drawFastVLine(ox+31,1,7,WHITE);
+int snakePeriod(){return max(72,230-min(32,snkScore)*5);}
+
+const byte snakeCrown[] PROGMEM={0x92,0xba,0xfe,0x7c,0x7c};
+// Keep each icon next to its number. The common one to three digits
+// use the full-height font, four and five digits use narrower faces.
+void snakeNumber(int center,int value,bool record){
+  int count=value<10?1:value<100?2:value<1000?3:value<10000?4:5;
+  int pitch=count<4?7:count==4?5:4;
+  int x=center-(9+count*pitch)/2;
+  if(record)display.drawBitmap(x,3,snakeCrown,8,5,WHITE);
+  else display.drawBitmap(x,1,arcade::apple,6,7,WHITE);
+  for(int i=count-1;i>=0;i--,value/=10){
+    int dx=x+9+i*pitch,digit=value%10;
+    if(pitch==7)calcui::stamp(dx,1,calcui::digits[digit],6,8);
+    else if(pitch==5)calcui::stamp(dx,2,calcui::condensed[digit],4,7);
+    else calcui::stamp(dx,3,calcui::small[digit],3,5);
+  }
+}
+
+void snakeScore(int ox,uint32_t age){
+  int best=max(0,hiSnake);
+  int left=ox+14,top=11,width=48;
+  if(snkScore>99999 || best>99999){
+    // A ten-digit result fits in each of two rows, even with Motion off.
+    display.drawBitmap(ox+2,0,arcade::apple,6,7,WHITE);
+    display.drawBitmap(ox+2,8,snakeCrown,8,5,WHITE);
+    char digits[12];
+    snprintf(digits,sizeof(digits),"%d",snkScore);
+    ui::label(ox+12,1,digits);
+    snprintf(digits,sizeof(digits),"%d",best);
+    ui::label(ox+12,8,digits);
+    left=ox+53;top=10;width=9;
+    if(!snkDead)ui::label(ox+54,2,age<5000?"+2":"+1");
+  }else{
+    snakeNumber(ox+16,snkScore,false);
+    snakeNumber(ox+48,best,true);
+    display.drawFastVLine(ox+31,1,8,WHITE);
+    if(!snkDead)ui::label(ox+2,10,age<5000?"+2":"+1");
+  }
+  if(snkDead)return;
+  for(int x=0;x<width;x+=4)display.drawPixel(left+x,top+1,WHITE);
+  if(age<5000)display.fillRect(left,top,width-age*width/5000,3,WHITE);
 }
 
 void snakeField(int ox){
@@ -2417,53 +2911,63 @@ void snakeField(int ox){
 }
 
 void drawSnake(int ox) {
-  snakeScore(ox);
   if(snakeReady){snakeTitle(ox);return;}
   uint32_t now=paused?snakePausedAt:uint32_t(millis());
   uint32_t age=now-foodAt;
-  bool bonus=age<5000;
-  if(!snkDead){
-    ui::label(ox+2,10,bonus?"+2":"+1");
-    for(int x=14;x<62;x+=4)display.drawPixel(ox+x,12,WHITE);
-    if(bonus)display.fillRect(ox+14,11,48-age*48/5000,3,WHITE);
-  }
+  snakeScore(ox,age);
   snakeField(ox);
   if(snkDead||paused){
     arcade::panel(ox,M_SNAKE,snkScore,paused);
+    if(paused)ui::caption(ox,115,"HOLD OK TO EXIT");
+    else if(snakeNewBest)ui::caption(ox,115,"NEW BEST");
+    else{
+      int x=snk[0].x+snkDX,y=snk[0].y+snkDY;
+      ui::caption(ox,115,x<0 || x>14 || y<0 || y>26?"HIT WALL":"HIT BODY");
+    }
     return;
   }
   const int fieldTop=18;
   int fx=ox+2+snkFX*4, fy=fieldTop+snkFY*4;
-  // Food uses a hollow diamond with a stem. A pip marks the bonus.
-  display.drawLine(fx+1,fy-1,fx+2,fy,WHITE);
-  display.drawLine(fx,fy+2,fx+2,fy,WHITE);
-  display.drawLine(fx+2,fy,fx+4,fy+2,WHITE);
-  display.drawLine(fx+4,fy+2,fx+2,fy+4,WHITE);
-  display.drawLine(fx+2,fy+4,fx,fy+2,WHITE);
-  if(bonus)display.drawPixel(fx+2,fy+2,WHITE);
 
-  // Move both ends on the same clock, keeping turns on the grid.
-  int travel=snakePeriod();
-  int offset=motion && snkLen>1 ?
-    max(0,4-(4*int(min(uint32_t(now-snkTk),uint32_t(travel)))+travel/2)/travel) : 0;
+  // The initial head is already on its starting cell. Each subsequent
+  // move settles before the following turn, also at maximum speed.
+  int travel=min(84,snakePeriod()/2);
+  uint32_t moved=now-snkTk;
+  int offset=motion && snakeMoved && moved<uint32_t(travel) ?
+    4-(4*int(moved)+travel/2)/travel : 0;
   int hx=ox+2+snk[0].x*4+offset*(snk[1].x-snk[0].x);
   int hy=fieldTop+snk[0].y*4+offset*(snk[1].y-snk[0].y);
   int px=hx,py=hy;
+  bool nearFruit=abs(hx-fx)+abs(hy-fy)<=4;
   for(int i=1;i<snkLen;i++){
     int x=ox+2+snk[i].x*4,y=fieldTop+snk[i].y*4;
-    if(i==snkLen-1 && snkLen>2){
-      x+=offset*(snakeTail.x-snk[i].x);
-      y+=offset*(snakeTail.y-snk[i].y);
-    }
+    if(abs(x-fx)+abs(y-fy)==4)nearFruit=true;
     int thickness=i==snkLen-1?2:3;
     display.fillRect(min(x,px),min(y,py),abs(x-px)+thickness,abs(y-py)+thickness,WHITE);
     px=x;py=y;
+  }
+  // Retract along the final segment only. Connecting the old tail directly
+  // to the penultimate segment made a filled rectangle at every bend.
+  if(offset){
+    int dx=offset*(snakeTail.x-snk[snkLen-1].x);
+    int dy=offset*(snakeTail.y-snk[snkLen-1].y);
+    display.fillRect(px+min(0,dx),py+min(0,dy),abs(dx)+2,abs(dy)+2,WHITE);
   }
   display.fillRoundRect(hx-1,hy-1,5,5,1,WHITE);
   for(int side:{-1,1}){
     int eyeX=hx+1+snkDX+side*snkDY;
     int eyeY=hy+1+snkDY+side*snkDX;
     display.drawPixel(eyeX,eyeY,BLACK);
+  }
+  // Keep a dark gutter when the target is next to the body. Elsewhere
+  // use a larger diamond with a centre dot during the bonus window.
+  if(nearFruit){
+    display.drawRect(fx-1,fy-1,5,5,BLACK);
+    display.drawRect(fx,fy,3,3,WHITE);
+  }else{
+    static const byte diamond[] PROGMEM={0x20,0x50,0x88,0x50,0x20};
+    display.drawBitmap(fx-1,fy-1,diamond,5,5,WHITE);
+    if(age<5000)display.drawPixel(fx+1,fy+1,WHITE);
   }
 }
 
@@ -2478,8 +2982,8 @@ void drawBLE(int ox) {
   ui::label(statusX+15,19,connected?"CONNECTED":"PAIRING");
 
   display.drawRoundRect(cx-18,34,37,53,13,WHITE);
-  const bool left=connected && btnState[4] && !selLongFired;
-  const bool right=connected && btnState[3];
+  const bool left=connected && (mouseState.armed || (mouseState.buttons&1));
+  const bool right=connected && (mouseState.buttons&2);
   for(int side:{-1,1}){
     int x=cx+(side<0?-14:5);
     bool pressed=side<0?left:right;
@@ -2488,8 +2992,8 @@ void drawBLE(int ox) {
   }
   display.drawFastHLine(cx-17,60,35,WHITE);
 
-  const bool scrollUp=connected && btnState[0];
-  const bool scrollDown=connected && btnState[1];
+  const bool scrollUp=connected && mouseState.wheelDir>0;
+  const bool scrollDown=connected && mouseState.wheelDir<0;
   display.drawRoundRect(cx-3,39,7,17,3,WHITE);
   display.fillRoundRect(cx-1,44+3*(scrollDown-scrollUp),3,7,1,WHITE);
   if(scrollUp)ui::arrow(cx,32,0,-1);
@@ -2508,14 +3012,22 @@ void drawBLE(int ox) {
   if(!connected){
     ui::caption(ox,92,"PAIR WITH");
     ui::center(ox,101,"Trxn MOUSE");
+  }else if(mouseState.drag){
+    ui::heading(ox,91,"DRAGGING");
+    ui::caption(ox,102,"LET GO OF OK");
+  }else if(mouseState.armed){
+    ui::caption(ox,92,"LET GO TO CLICK");
+    ui::arrow(ox+20,104,-1,0);
+    ui::label(ox+27,102,"DRAG");
   }else{
     if(!sensorReady)ui::caption(ox,92,"NO TILT SENSOR");
+    else if(mouseState.zeroed)ui::center(ox,91,"Zero set");
     else{
       ui::arrow(ox+11,94,0,-1);ui::label(ox+16,92,"+");ui::arrow(ox+23,94,0,1);
       ui::label(ox+31,92,"ZERO");
     }
-    ui::label(ox+4,102,"OK LEFT");
-    ui::arrow(ox+35,104,1,0);
+    ui::label(ox+2,102,"OK CLICK");
+    ui::arrow(ox+37,104,1,0);
     ui::label(ox+41,102,"RIGHT");
   }
 
@@ -2530,8 +3042,25 @@ void drawBLE(int ox) {
   }
 }
 
-int levelZeroX=0,levelZeroY=0;
-float levelX=0,levelY=0;
+int levelZeroX=0,levelZeroY=0,levelZeroZ=256;
+float levelX=0,levelY=0,levelZ=256;
+bool cubePrimed=false;
+
+// Roll and pitch the measured gravity vector into the calibrated frame.
+// Subtracting the X/Y readings alone would shrink larger relative angles.
+void sampleLevel(bool fresh){
+  float yz=hypotf(levelZeroY,levelZeroZ);
+  float length=hypotf(levelZeroX,yz);
+  float sr=yz?levelZeroY/yz:0,cr=yz?levelZeroZ/yz:1;
+  float sp=length?levelZeroX/length:0,cp=length?yz/length:1;
+  float z=sr*adxlY+cr*adxlZ;
+  float x=cp*adxlX-sp*z,y=cr*adxlY-sr*adxlZ;
+  z=sp*adxlX+cp*z;
+  float a=fresh?1.f:0.34f;
+  levelX+=(x-levelX)*a;
+  levelY+=(y-levelY)*a;
+  levelZ+=(z-levelZ)*a;
+}
 void drawLevel(int ox){
   ui::heading(ox,4,"LEVEL");
   const int cx=ox+31,cy=47;
@@ -2553,8 +3082,8 @@ void drawLevel(int ox){
   display.drawLine(bx-2,by-2,bx,by-2,BLACK);
   display.drawPixel(bx-2,by-1,BLACK);
 
-  int angles[]={int(roundf(atan2f(levelX,hypotf(levelY,adxlZ))*180/PI)),
-                int(roundf(atan2f(levelY,hypotf(levelX,adxlZ))*180/PI))};
+  int angles[]={int(roundf(atan2f(levelX,hypotf(levelY,levelZ))*180/PI)),
+                int(roundf(atan2f(levelY,hypotf(levelX,levelZ))*180/PI))};
   for(int i=0;i<2;i++){
     int x=ox+2+i*31;
     display.drawRoundRect(x,84,29,20,3,WHITE);
@@ -2564,8 +3093,11 @@ void drawLevel(int ox){
     ui::smallPair(x+10,92,abs(n));
     display.drawCircle(x+25,92,1,WHITE);
   }
-  ui::arrow(ox+11,111,0,-1);ui::label(ox+16,109,"+");ui::arrow(ox+23,111,0,1);
-  ui::label(ox+31,109,"ZERO");
+  if(levelZeroed)ui::center(ox,108,"Zero set");
+  else{
+    ui::arrow(ox+16,111,0,-1);ui::label(ox+21,109,"+");ui::arrow(ox+28,111,0,1);
+    ui::label(ox+34,109,"ZERO");
+  }
   ui::caption(ox,121,"OK BACK");
 }
 
@@ -2575,7 +3107,8 @@ void drawCube(int ox){
   static float pitch=0,roll=0;
   float targetP=0.38f+atan2f(adxlY,hypotf(adxlX,adxlZ))*1.8f;
   float targetR=-0.5f+atan2f(-adxlX,hypotf(adxlY,adxlZ))*1.8f;
-  float alpha=motion?0.3f:1.f;
+  float alpha=motion && cubePrimed?0.3f:1.f;
+  cubePrimed=true;
   pitch+=(targetP-pitch)*alpha;
   roll+=(targetR-roll)*alpha;
   float cp=cosf(pitch),sp=sinf(pitch),cr=cosf(roll),sr=sinf(roll);
@@ -2627,6 +3160,7 @@ void drawADXL(int ox) {
   display.setTextColor(WHITE);
   if(!sensorReady && adxlSt!=ADXL_MENU){
     ui::heading(ox,4,"ADXL345");
+    ui::caption(ox,17,adxlSt==ADXL_CUBE?"3D CUBE":adxlSt==ADXL_LEVEL?"LEVEL":"BALLS");
     // Open contacts on the right indicate a missing I2C connection.
     display.drawRoundRect(ox+21,37,22,22,3,WHITE);
     display.drawLine(ox+25,52,ox+29,44,WHITE);
@@ -2642,7 +3176,7 @@ void drawADXL(int ox) {
       display.drawFastVLine(ox+x,59,5,WHITE);
     }
     ui::center(ox,74,"No sensor");
-    ui::caption(ox,87,"CHECK I2C");
+    ui::caption(ox,87,"CHECK I2C 0X53");
     ui::action(ox,104,"OK Back",orbit::Back);
   }else if(adxlSt==ADXL_MENU){
     ui::heading(ox,4,"ADXL345");
@@ -2662,14 +3196,15 @@ void drawADXL(int ox) {
     display.drawFastHLine(ox+14,77,3,WHITE);
     display.fillCircle(ox+11,77,1,WHITE);
     ui::focus(ox+1,22+23*adxlSel,62,19);
-    display.drawRoundRect(ox+6,100,52,16,5,WHITE);
-    orbit::symbol(ox+10,103,sensorReady?orbit::Success:orbit::Error);
-    ui::label(ox+21,106,sensorReady?"I2C READY":"NO SENSOR");
+    display.drawRoundRect(ox+5,95,54,16,5,WHITE);
+    orbit::symbol(ox+9,98,sensorReady?orbit::Success:orbit::Error);
+    ui::label(ox+21,101,sensorReady?"I2C READY":"NO SENSOR");
+    ui::caption(ox,118,"OK OPEN");
   }else if(adxlSt==ADXL_LEVEL)drawLevel(ox);
   else if(adxlSt==ADXL_CUBE)drawCube(ox);
   else if(adxlSt==ADXL_BALLS){
     // Sparse reference points make gradual rolls visible on the OLED.
-    for(int x:{8,24,40,56})for(int y=16;y<128;y+=16)
+    for(int x:{8,24,40,56})for(int y=16;y<=ballFloor;y+=16)
       display.drawPixel(ox+x,y,WHITE);
     for(const auto &ball:balls){
       int x=ox+roundf(ball.x),y=roundf(ball.y),r=int(ball.radius);
@@ -2679,11 +3214,9 @@ void drawADXL(int ox) {
       display.drawFastHLine(x-r/2,y-r/2,2,WHITE);
       display.drawPixel(x-r/2,y-r/2+1,WHITE);
     }
-    if(uint32_t(millis())-ballsOpenedAt<1000){
-      display.fillRoundRect(ox+9,113,46,13,4,BLACK);
-      display.drawRoundRect(ox+9,113,46,13,4,WHITE);
-      ui::caption(ox,117,"OK BACK");
-    }
+    display.drawFastHLine(ox+3,117,58,WHITE);
+    ui::label(ox+3,121,"BALLS");
+    ui::label(ox+34,121,"OK BACK");
   }
 }
 
@@ -2695,19 +3228,31 @@ int noteLineLength(const char *text){
   for(int i=n;i>0;i--)if(text[i]==' ')return i;
   return n;
 }
+void noteText(int x,int y,const char* s,int n){
+  display.setCursor(x,y);
+  // An old record may contain a newline. Don't let it move the drawing cursor.
+  for(int i=0;i<n;++i)display.print(s[i]>=' ' && s[i]<='~'?s[i]:'?');
+}
+
 void noteBody(int ox,const char *text,bool editing){
-  const char *row[32];
-  int lines=0;
+  byte row[sizeof(nKbdBuf)];
+  int lines=0,pos=0;
   do{
-    row[lines++]=text;
-    text+=noteLineLength(text);
-    if(*text==' ')++text;
-  }while(*text && lines<32);
-  int y=editing?12:25;
-  for(int i=editing?max(0,lines-2):0;i<lines && y<=91;i++,y+=editing?10:12){
-    int n=noteLineLength(row[i]);
-    display.setCursor(ox+2,y);
-    for(int j=0;j<n;j++)display.print(row[i][j]);
+    row[lines++]=pos;
+    pos+=noteLineLength(text+pos);
+    if(text[pos]==' '){
+      ++pos;
+      // A space immediately after column ten starts a fresh cursor line.
+      if(editing && !text[pos] && lines<int(sizeof(row)))row[lines++]=pos;
+    }
+  }while(text[pos] && lines<int(sizeof(row)));
+  if(editing && lines>2 && !noteSaveError)
+    for(int i=0;i<3;i++)display.drawPixel(ox+31+2*i,6,WHITE);
+  int y=editing?12:33;
+  for(int i=editing?max(0,lines-2):0;i<lines;i++,y+=editing?10:12){
+    const char* line=text+row[i];
+    int n=noteLineLength(line);
+    noteText(ox+2,y,line,n);
     if(editing && i==lines-1 && (!motion || (millis()/400)%2==0))
       display.fillRect(ox+2+6*n,y,1,8,WHITE);
   }
@@ -2717,42 +3262,86 @@ void noteRule(int ox,int y){
   display.drawFastHLine(ox+3,y,58,WHITE);
 }
 
-void notePageHeader(int ox,const char *label,const char *title){
-  ui::caption(ox,2,label);
-  ui::center(ox,10,ui::ticker(title,10));
-  noteRule(ox,18);
+void noteStatus(int ox,int y,const char *label){
+  ui::caption(ox,y,noteSaveError?"SAVE FAILED":label);
+  if(noteSaveError)ui::focus(ox+4,y-2,56,9);
+}
+
+// Two lines always fit the eleven-byte title, even with Motion disabled.
+// Break near the middle, preferring a space when both halves fit.
+void noteTitle(int ox,int y,const char *name,bool list){
+  name=noteName(name);
+  int n=strlen(name),width=list?8:10;
+  auto line=[&](int top,const char* s,int len){
+    noteText(ox+(list?15:(65-6*len)/2),top,s,len);
+  };
+  if(n<=width){line(y+5,name,n);return;}
+  int first=(n+1)/2,second=first;
+  for(int i=1;i<n-1;i++){
+    if(name[i]==' ' && i<=width && n-i-1<=width &&
+       (first==second || abs(2*i+1-n)<abs(2*first+1-n))){
+      first=i;second=i+1;
+    }
+  }
+  line(y,name,first);
+  line(y+10,name+second,n-second);
+}
+
+void drawNoteConfirm(int ox,const char *name,bool yes){
+  ui::heading(ox,5,"DELETE");
+  noteRule(ox,17);
+  orbit::symbol(ox+27,28,orbit::Trash);
+  noteTitle(ox,46,name,false);
+  noteStatus(ox,72,"CANNOT UNDO");
+  ui::text(ox+10,92,"No");ui::text(ox+39,92,"Yes");
+  ui::focus(ox+(yes?33:1),87,30,17);
+  ui::caption(ox,115,yes?"OK DELETE":"OK CANCEL");
 }
 
 void drawNotes(int ox) {
   display.setTextColor(WHITE);
   if(nSt==N_LIST){
-    int count=0;
-    while(count<MAX_NOTES && notes[count].inUse)++count;
-    orbit::icon(ox+3,2,M_NOTES);
-    // The title doubles as confirmation, leaving all five rows and shortcuts visible.
-    bool saved=toastText && !strcmp(toastText,"Saved") && uint32_t(millis()-toastAt)<1400;
-    ui::text(ox+16,5,saved?"SAVED":"NOTES");
-    char total[]={char('0'+count),'/',char('0'+MAX_NOTES),0};
-    ui::label(ox+50,6,total);
+    int count=noteCount();
+    // Leave all five rows and shortcuts visible, including after a write error.
+    if(noteSaveError)noteStatus(ox,6,"");
+    else{
+      orbit::icon(ox+3,2,M_NOTES);
+      bool saved=toastText && !strcmp(toastText,"Saved") && uint32_t(millis()-toastAt)<1400;
+      if(haveStorage)ui::text(ox+16,5,saved?"SAVED":"NOTES");
+      else ui::label(ox+16,6,"RAM ONLY");
+      char total[]={char('0'+count),'/',char('0'+MAX_NOTES),0};
+      ui::label(ox+50,6,total);
+    }
     noteRule(ox,16);
     if(!count){
       orbit::hero(ox+20,36,M_NOTES);
       ui::center(ox,72,"No notes");
       ui::action(ox,95,"New",orbit::Add);
+      if(!haveStorage)ui::caption(ox,118,"NO STORAGE");
       return;
     }
+    // Reserve ten more pixels for the selected row. Others show an ellipsis.
+    int y=19;
     for(int i=0;i<=count && i<MAX_NOTES;i++){
-      int y=24+i*17;
+      bool selected=i==nSel;
+      int mid=y+(selected?12:7);
       if(i==count){
-        orbit::symbol(ox+4,y-1,orbit::Add);
-        ui::text(ox+16,y,"New");
+        orbit::symbol(ox+4,mid-5,orbit::Add);
+        ui::text(ox+16,mid-4,"New");
       }else{
-        ui::checkBox(ox+3,y-1,notes[i].isTicked);
-        String name=notes[i].title;
-        ui::text(ox+15,y,i==nSel?ui::ticker(name,8):name.substring(0,8));
+        ui::checkBox(ox+3,mid-5,notes[i].isTicked);
+        const char* name=notes[i].title;
+        if(selected)noteTitle(ox,y+3,name,true);
+        else{
+          name=noteName(name);
+          int len=strlen(name);
+          noteText(ox+15,mid-4,name,len>8?7:len);
+          if(len>8)for(int j=0;j<3;j++)display.drawPixel(ox+57+2*j,mid+2,WHITE);
+        }
       }
+      if(selected)ui::focus(ox+1,y,62,24);
+      y+=selected?25:15;
     }
-    ui::focus(ox+1,20+17*nSel,62,15);
     noteRule(ox,106);
     if(nSel<count){
       display.drawFastVLine(ox+31,110,15,WHITE);
@@ -2765,47 +3354,57 @@ void drawNotes(int ox) {
   }
   if(nSt==N_ACTION || nSt==N_LOOK || nSt==N_DEL){
     if(nSt==N_DEL){
-      ui::confirm(ox,notes[nSel].title,nActSel==1);
+      drawNoteConfirm(ox,notes[nSel].title,nActSel==1);
       return;
     }
-    notePageHeader(ox,nSt==N_ACTION?"NOTE ACTIONS":"READ NOTE",notes[nSel].title);
+    noteStatus(ox,2,nSt==N_ACTION?"NOTE ACTIONS":"READ NOTE");
+    noteTitle(ox,9,notes[nSel].title,false);
+    noteRule(ox,28);
     if(nSt==N_ACTION){
       const char* acts[]={"Edit","Rename","Read","Delete",notes[nSel].isTicked?"Uncheck":"Check"};
       const byte marks[]={orbit::Edit,orbit::Select,orbit::Play,orbit::Trash,orbit::Check};
       for(int i=0;i<5;i++){
+        int y=30+i*17;
         if(i==1){
-          ui::label(ox+6,25+i*17,"A");
-          display.fillRect(ox+11,24+i*17,1,7,WHITE);
+          ui::label(ox+6,y+5,"A");
+          display.fillRect(ox+11,y+4,1,7,WHITE);
         }else if(i==2){
-          display.drawRect(ox+5,23+i*17,9,9,WHITE);
-          for(int j:{25,27,29})display.fillRect(ox+7,j+i*17,5,1,WHITE);
-        }else orbit::symbol(ox+5,22+i*17,marks[i]);
-        ui::text(ox+19,24+i*17,acts[i]);
+          display.drawRect(ox+5,y+3,9,9,WHITE);
+          for(int j:{5,7,9})display.fillRect(ox+7,y+j,5,1,WHITE);
+        }else orbit::symbol(ox+5,y+2,marks[i]);
+        ui::text(ox+19,y+4,acts[i]);
       }
-      ui::focus(ox+1,20+17*nActSel,62,15);
+      ui::focus(ox+1,30+17*nActSel,62,15);
     }else{
-      if(notes[nSel].text[0])noteBody(ox,notes[nSel].text,false);
-      else ui::center(ox,51,"Empty note");
-      ui::checkBox(ox+3,96,notes[nSel].isTicked);
-      ui::label(ox+18,99,notes[nSel].isTicked?"CHECKED":"OPEN");
+      const char* text=notes[nSel].text;
+      if(text[strspn(text," ")])noteBody(ox,text,false);
+      else ui::center(ox,56,"Empty note");
+      ui::checkBox(ox+3,99,notes[nSel].isTicked);
+      ui::label(ox+18,102,notes[nSel].isTicked?"CHECKED":"OPEN");
     }
-    noteRule(ox,113);
-    ui::hint(ox,118,"BACK",-1,0);
+    noteRule(ox,115);
+    if(nSt==N_LOOK)ui::caption(ox,119,"OK BACK");
+    else ui::hint(ox,119,"BACK",-1,0);
     return;
   }
   int length=strlen(nKbdBuf);
   bool title=nSt==N_EDIT_TITLE;
+  int limit=noteLimit();
   const char key=N_KBD_LAYOUT[nKbdY][nKbdX];
-  const char *hint=key=='X'?"CANCEL":key=='V'?(title && !draft.inUse?"NEXT":"SAVE"):
-                   key=='<'?"ERASE":key=='_'?"SPACE":title?"TITLE":"TEXT";
-  ui::label(ox+3,2,hint);
-  char counter[8];
-  snprintf(counter,sizeof(counter),"%d/%d",length,title?11:31);
-  ui::label(ox+62-4*strlen(counter),2,counter);
+  const char *hint=key=='X'?"CANCEL":key=='V'?(title && !draft.inUse?"NEXT":haveStorage?"SAVE":"TO RAM"):
+                   key=='<'?(length?"ERASE":"EMPTY"):length==limit?"FULL":
+                   key=='_'?"SPACE":title?"TITLE":"TEXT";
+  if(noteSaveError)noteStatus(ox,2,"");
+  else{
+    ui::label(ox+3,2,hint);
+    char counter[8];
+    snprintf(counter,sizeof(counter),"%d/%d",length,limit);
+    ui::label(ox+62-4*strlen(counter),2,counter);
+    if(length==limit)ui::focus(ox+39,0,24,9);
+  }
   noteBody(ox,nKbdBuf,true);
   noteRule(ox,10);
   noteRule(ox,33);
-  display.drawFastHLine(ox+8,113,48,WHITE);
   ui::keyboard(ox,false);
 }
 
@@ -2836,14 +3435,17 @@ void solutionStep(char *out,size_t cap){
 
 void drawMath(int ox) {
   if(mgSt==MG_PLAY){
-    arcade::score(ox,arcade::BOLT,mgLevel,hiMath);
     uint32_t elapsed=min(uint32_t(millis())-mgStartTime,uint32_t(15000));
+    if(mgLevel>1 && elapsed<720){
+      arcade::verdict(ox+5,2,true);
+      ui::heading(ox+5,2,"CORRECT");
+    }else arcade::score(ox,arcade::BOLT,mgLevel,hiMath);
     int seconds=(15999-elapsed)/1000;
     int width=44-int(elapsed*44/15000);
-    display.drawRoundRect(ox+2,13,48,7,2,WHITE);
-    if(width)display.fillRect(ox+4,15,width,3,WHITE);
-    calcui::stamp(ox+54,14,calcui::small[seconds/10],3,5);
-    calcui::stamp(ox+58,14,calcui::small[seconds%10],3,5);
+    display.drawRoundRect(ox+2,15,48,7,2,WHITE);
+    if(width)display.fillRect(ox+4,17,width,3,WHITE);
+    calcui::stamp(ox+54,16,calcui::small[seconds/10],3,5);
+    calcui::stamp(ox+58,16,calcui::small[seconds%10],3,5);
     arcade::equation(ox,34,mgOpStr);
     display.drawLine(ox+9,46,ox+54,46,WHITE);
     for(int i=0;i<4;i++){
@@ -2863,25 +3465,37 @@ void drawMath(int ox) {
     char line[34];
     // Division can already be explained by an inverse equation.
     snprintf(line,sizeof(line),"%s%s",strchr(step,'=')?"":"=",step);
-    calcui::expression(ox+31+2*min(15,int(strlen(line))),43,line,15);
+    if(strlen(line)<=10)ui::center(ox,41,line);
+    else calcui::expression(ox+31+2*min(15,int(strlen(line))),43,line,15);
   }
   else ui::caption(ox,43,"ANSWER");
   if(!mathTimedOut){
     arcade::verdict(ox+5,55,false);
     ui::label(ox+17,57,"YOU");
-    arcade::number(ox+60,55,mgOpts[mgSel],mgOpts[mgSel]<1000);
+    arcade::counter(ox+32,55,28,mgOpts[mgSel],true);
   }
   int row=mathTimedOut?61:70;
   arcade::verdict(ox+5,row,true);
   ui::label(ox+17,row+2,"ANS");
-  arcade::number(ox+60,row,mgAns,mgAns<1000);
+  arcade::counter(ox+32,row,28,mgAns,true);
 
-  char stats[32];
-  snprintf(stats,sizeof(stats),"RUN %d   %d/%d",mgLevel-1,correct,attempts);
-  if(strlen(stats)>15)snprintf(stats,sizeof(stats),"%d/%d",correct,attempts);
-  stats[15]=0;
-  display.drawLine(ox+8,87,ox+55,87,WHITE);
-  ui::caption(ox,92,stats);
+  // Keep the run and both session counters visible even after many retries.
+  char stats[24];
+  snprintf(stats,sizeof(stats),"%d/%d",correct,attempts);
+  if(strlen(stats)<=10){
+    display.drawLine(ox+5,82,ox+58,82,WHITE);
+    ui::label(ox+5,86,"RUN");
+    ui::label(ox+5,95,"OK");
+    ui::label(ox+60-4*strlen(stats),95,stats);
+    ui::countLabel(ox+59,86,mgLevel-1);
+  }else{
+    const char* names[]={"RUN","OK","ALL"};
+    int counts[]={mgLevel-1,correct,attempts};
+    for(int i=0;i<3;i++){
+      ui::label(ox+5,82+i*7,names[i]);
+      ui::countLabel(ox+59,82+i*7,counts[i]);
+    }
+  }
   ui::action(ox,105,"Retry",orbit::Retry);
 }
 
@@ -2903,10 +3517,12 @@ void drawArenaMap(){
       display.drawLine(a,b-1,a,b+1,WHITE);
     }
   }
+  // Clip the direction marker at the map edge before drawing the controls.
+  display.fillRect(64,0,8,64,BLACK);
   ui::heading(64,3,"PAUSED");
   display.drawLine(73,13,118,13,WHITE);
   ui::caption(64,17,arena::foundry?"FOUNDRY":"CLASSIC");
-  ui::center(64,26,"Wave "+String(current_wave));
+  arena::waveLabel(64,26);
   ui::caption(64,38,"+ MED KIT");
   ui::action(64,46,"Resume",orbit::Play);
 }
@@ -2924,12 +3540,13 @@ void runDoomFrame() {
   double view_height = 0;
 
   if (player.health > 0) {
-    if (btnState[3]) { player.velocity += (0.2 - player.velocity) * 0.4; jogging = abs(player.velocity) * 5.0; }
-    else if (btnState[2]) { player.velocity += (-0.2 - player.velocity) * 0.4; jogging = abs(player.velocity) * 5.0; }
+    byte keys=arenaArrows.take();
+    if (keys&8) { player.velocity += (0.2 - player.velocity) * 0.4; jogging = abs(player.velocity) * 5.0; }
+    else if (keys&4) { player.velocity += (-0.2 - player.velocity) * 0.4; jogging = abs(player.velocity) * 5.0; }
     else { player.velocity *= 0.5; jogging = abs(player.velocity) * 5.0; }
 
-    if(btnState[0]!=btnState[1]){
-      double rot=(btnState[0]?0.12:-0.12)*doom_delta;
+    if(keys&3){
+      double rot=(keys&1?0.12:-0.12)*doom_delta;
       double c=cos(rot),s=sin(rot);
       auto rotatePair=[&](double &x,double &y){
         double old=x;
@@ -2944,22 +3561,23 @@ void runDoomFrame() {
 
     if (gun_pos > GUN_TARGET_POS) gun_pos -= 1;
     else if (gun_pos < GUN_TARGET_POS) gun_pos += 2;
-    else if (!gun_fired && btnState[4] && player.ammo > 0) {
+    else if (arenaAction && player.ammo > 0) {
       gun_pos = GUN_SHOT_POS;
-      gun_fired = true;
+      arenaAction=false;
       player.ammo--;
       fire();
-    } else if (gun_fired && !btnState[4]) {
-      gun_fired = false;
     }
   } else {
     if(invert_screen){display.invertDisplay(false);invert_screen=false;}
     arena::sky(10,28);
-    display.fillRoundRect(22,4,84,38,5,BLACK);
-    ui::heading(32,8,"GAME OVER");
-    ui::caption(32,20,arena::foundry?"FOUNDRY":"CLASSIC");
-    ui::center(32,31,"Wave "+String(current_wave));
+    display.fillRoundRect(22,0,84,43,5,BLACK);
+    ui::heading(32,4,"GAME OVER");
+    ui::caption(32,15,arena::foundry?"FOUNDRY":"CLASSIC");
+    arena::waveLabel(32,23);
     saveScore(16,hiDoom,current_wave);
+    char best[16];
+    snprintf(best,sizeof(best),"BEST %d",hiDoom);
+    ui::caption(32,34,best);
     ui::action(32,45,"Retry",orbit::Retry);
     return;
   }
@@ -3051,7 +3669,7 @@ void runDoomFrame() {
     uint32_t elapsed=uint32_t(millis())-wave_start_time;
     if(elapsed<3000){
       display.fillRoundRect(33,0,62,12,3,BLACK);
-      ui::heading(32,2,String("WAVE ")+String(current_wave));
+      arena::waveLabel(32,2,true);
       display.fillRect(34,11,60-elapsed/50,1,WHITE);
     }
   }
@@ -3066,6 +3684,7 @@ void loopMenu() {
   if(settingsOpen){
     if(bp(0)) settingRow=(settingRow+5)%6;
     if(bp(1)) settingRow=(settingRow+1)%6;
+    if(bp(0)||bp(1))return;
     if(bp(2)){settingsOpen=false;return;}
     if(bp(4)||bp(3)){
       if(settingRow==5){info=true;return;}
@@ -3080,6 +3699,8 @@ void loopMenu() {
   }
   if(bp(2)||bp(3)){
     menuPage^=1;slide=0;
+    mSel=pages[menuPage][menuRow[menuPage]];
+    return;
   }
   byte &row=menuRow[menuPage];
   int dir=bp(1)-bp(0),count=pageSize[menuPage];
@@ -3088,7 +3709,7 @@ void loopMenu() {
     if(layout==2)slide=constrain(slide+dir*10,-12.f,12.f);
   }
   mSel = pages[menuPage][row];
-  if(bp(4)) {
+  if(bp(4) && !dir) {
     activeApp = (AppMode)mSel;
     targetCameraX = 64;
     paused = false;
@@ -3117,55 +3738,78 @@ void loopMenu() {
     else if(activeApp==M_ADXL) { readADXL(); adxlSt=ADXL_MENU; }
     else if(activeApp==M_NOTES) notesInit();
     else if(activeApp==M_MATH) mathInit();
+    else if(activeApp==M_DOOM){
+      // Change orientation at a frame boundary without sliding portrait
+      // scanlines through the landscape framebuffer.
+      arena::choosing=true;doomRunning=true;
+      cameraX=64;
+    }
   }
 }
 
 void loopTime() {
-  // Repeat only on adjustable fields. A held key must never confirm a choice.
-  static uint32_t repeated=0;
-  bool up=bp(0),down=bp(1);
-  if(up||down)repeated=millis();
-  if((clockPage==2||clockPage==3) && uint32_t(millis())-repeated>=105){
-    if(btnState[0] && millis()-btnPressTime[0]>=420)up=true;
-    if(btnState[1] && millis()-btnPressTime[1]>=420)down=true;
-    if(up||down)repeated=millis();
-  }
-  if (bp(2) || bp(3)) {
+  // A repeat belongs to one adjustable field. Require a new press after
+  // changing pages, confirming hours or pausing a countdown.
+  static int repeatStep=0;
+  static uint32_t repeatAt=0;
+  uint32_t now=millis();
+  if(bp(2) || bp(3)){
+    repeatStep=0;
     clockPage=(clockPage+(bp(2)?3:1))%4;
-    editPart=0; editHr=hr; editMn=mn;
-  } else if(clockPage==3){
-    if(!counting && (up||down)){
-      minutesSet=constrain(minutesSet+up-down,1,99);
+    editPart=0;editHr=hr;editMn=mn;
+    return;
+  }
+  bool adjustable=clockPage==2 || (clockPage==3 && !counting);
+  int change=int(bp(0))-int(bp(1));
+  if(!adjustable || bp(4) || btnState[4] || (btnState[0] && btnState[1])){
+    change=repeatStep=0;
+  }else if(change){
+    repeatStep=change;
+    repeatAt=now+420;
+  }else if(repeatStep){
+    if(!btnState[repeatStep>0?0:1])repeatStep=0;
+    else if(int32_t(now-repeatAt)>=0){
+      change=repeatStep;
+      repeatAt=now+105;
+    }
+  }
+
+  if(clockPage==3){
+    int preset=constrain(minutesSet+change,1,99);
+    if(preset!=minutesSet){
+      minutesSet=preset;
       remainingMs=minutesSet*60000u;
     }
     if(bp(4)){
-      remainingMs=timerLeft(); timerAt=millis();
+      remainingMs=timerLeftAt(now);
+      timerAt=now;
       if(!remainingMs){remainingMs=minutesSet*60000u; counting=false;}
       else counting=!counting;
     }
-  } else if (clockPage==1) {
-    if(bp(0)&&stopRunning)lapMs=stopwatchMs();
-    if (bp(4)) {
-      stopElapsed=stopwatchMs();
-      stopStart=millis();
-      stopRunning=!stopRunning;
-    }
-    if (bp(1) && !stopRunning) lapMs=stopElapsed=0;
-  } else if (clockPage==2) {
-    int change=up-down;
-    if (editPart) editMn=(editMn+change+60)%60;
+  }else if(clockPage==1){
+    if(bp(4)){
+      stopElapsed=stopwatchAt(now);
+      stopStart=now;
+      if(stopElapsed==UINT32_MAX){
+        stopRunning=false;
+        lapMs=stopElapsed=0;
+      }else stopRunning=!stopRunning;
+    }else if(bp(0) && stopRunning)lapMs=stopwatchAt(now);
+    else if(bp(1) && !stopRunning)lapMs=stopElapsed=0;
+  }else if(clockPage==2){
+    if(editPart)editMn=(editMn+change+60)%60;
     else editHr=(editHr+change+24)%24;
-    if (bp(4)) {
-      if (!editPart) editPart=1;
-      else {
+    if(bp(4)){
+      if(!editPart)editPart=1;
+      else{
         wifiTimeSynced=false;
-        hr=editHr; mn=editMn; sc=0;
-        lastSecTick=millis();
+        hr=editHr;mn=editMn;sc=0;
+        lastSecTick=now;
         clockPage=0;
       }
     }
-  } else if(bp(0)||bp(1)){digital=!digital;savePreferences();}
-  else if (bp(4)) clockPage=1;
+  }else if(bp(4))clockPage=1;
+  else if(!btnState[4] && bp(0)!=bp(1)){digital=!digital;savePreferences();}
 }
 
 void loopCalc() {
@@ -3191,27 +3835,38 @@ void loopCalc() {
 
 void loopRacer() {
   if(startingRace){
-    if(bp(4)||bp(2)||bp(3)){startingRace=false;raceTick=millis();}
+    if(!(bp(4)||bp(2)||bp(3)))return;
+    startingRace=false;
+    raceTick=millis();
+  }else if(bp(4)){
+    if(rGameOver)racerInit();
+    else{
+      paused=!paused;
+      raceTick=millis();
+      clearSteering();
+    }
     return;
   }
-  if (!bp(4)) return;
-  if (rGameOver) racerInit();
-  else { paused=!paused; raceTick=millis(); }
+  if(paused || rGameOver)return;
+  raceArrows.scan();
 }
 
 void updateRacer() {
+  if(paused || startingRace || rGameOver)return;
   uint32_t now=millis();
   float dt=min((uint32_t)50,now-raceTick)/1000.0f;
   raceTick=now;
   readADXL();
-  int direction=btnState[3]-btnState[2];
+  raceControls=raceArrows.take(dt>=0.016f);
+  int direction=bool(raceControls&8)-bool(raceControls&4);
   float steer=abs(adxlX)<18 ? 0.0f : constrain(-adxlX,-160,160)/160.0f;
   if (direction) steer=direction;
   steerRate+=(steer*91-steerRate)*min(1.0f,dt*18);
   rX=max(7.0f,min(47.0f,rX+steerRate*dt));
 
   // Equal speeds preserve a gap between cars as difficulty increases.
-  float step=dt*min(125,48+3*rScore)*(btnState[1]?.68f:btnState[0]?1.3f:1.f);
+  int speed=min(125,48+3*min(26,rScore));
+  float step=dt*speed*((raceControls&2)?.68f:(raceControls&1)?1.3f:1.f);
   roadOffset=fmodf(roadOffset+step,24);
   for (auto& car:rObs) car.y+=step;
   for (auto& car:rObs) {
@@ -3220,28 +3875,39 @@ void updateRacer() {
       for (auto& other:rObs) first=min(first,other.y);
       car.y=first-random(54,70);
       car.x=27+random(-1,2)*18;
-      ++rScore;
+      if(rScore<INT_MAX)++rScore;
     }
     int y=arcade::trafficY(car.y);
     int dx=arcade::trafficX(car.x,y)-(int(lroundf(rX))+5);
     // Count contact on the bodywork, allowing a one-pixel near miss.
     if(y+9>108 && y<123 && abs(dx)<13){
       rGameOver=true;
+      raceRecord=rScore>hiRacer;
       saveScore(0,hiRacer,rScore);
       return;
     }
   }
 }
 
-void joinSelectedNetwork(){
-  if(wSel>=wCt){wSt=W_START_SCAN;return;}
-  memset(wPwd,0,sizeof(wPwd));
-  if(!wNet[wSel].locked){
+void startWifiJoin(){
+  // Always hand the driver the original SSID, never its on-screen abbreviation.
+  const String &ssid=wNet[wSel].ssid;
+  if(!ssid.length()){
+    wifiError="No SSID";
+    wSt=W_FAILED;
+  }else{
     WiFi.disconnect();
-    WiFi.begin(wNet[wSel].ssid.c_str(),"");
-    wTm=millis();wSt=W_CONNECTING;
-    return;
+    WiFi.begin(ssid.c_str(),wPwd);
+    wTm=millis();
+    wSt=W_CONNECTING;
   }
+  memset(wPwd,0,sizeof(wPwd));
+}
+
+void joinSelectedNetwork(){
+  memset(wPwd,0,sizeof(wPwd));
+  if(wSel>=wCt || !wNet[wSel].ssid.length()){wSt=W_START_SCAN;return;}
+  if(!wNet[wSel].locked){startWifiJoin();return;}
   vkPage=vkR=vkC=0;
   wSt=W_KEYBOARD;
 }
@@ -3258,8 +3924,19 @@ void passwordStep(int dr,int dc){
 }
 
 void loopWifi() {
+  // A tap spanning the end of a scan or an arrow press must not confirm a
+  // different network or key. Keep navigation responsive and discard that OK.
+  static bool cancelOk=false;
+  bool navigating=false;
+  for(byte i=0;i<4;i++)if(bp(i) || btnState[i])navigating=true;
+  if(btnState[4] && (navigating || wSt==W_START_SCAN || wSt==W_SCANNING ||
+                    wSt==W_CONNECTING))cancelOk=true;
+  bool confirm=bp(4) && !navigating && !cancelOk;
+  if(!btnState[4])cancelOk=false;
+
   if (wSt == W_START_SCAN) {
     wCt=0;
+    wSel=0;
     wifiError="Scan error";
     int status = WiFi.scanNetworks(true);
     wSt = status == WIFI_SCAN_FAILED ? W_FAILED : W_SCANNING;
@@ -3274,18 +3951,18 @@ void loopWifi() {
       wNet[i].locked=WiFi.encryptionType(i)!=WIFI_AUTH_OPEN;
     }
     WiFi.scanDelete();
-    wSel = 0;
     wSt = W_LIST;
   } else if (wSt == W_LIST) {
-    if (bp(0) && wSel > 0) --wSel;
-    if ((bp(1) || bp(3)) && wSel + 1 < wCt) ++wSel;
     if (bp(2)) { wSt=W_START_SCAN; return; }
-    if(bp(4))joinSelectedNetwork();
+    int step=(bp(1) || bp(3))-bp(0);
+    if(step < 0 && wSel > 0)--wSel;
+    if(step > 0 && wSel + 1 < wCt)++wSel;
+    if(confirm)joinSelectedNetwork();
   } else if (wSt == W_KEYBOARD) {
     passwordStep(bp(1)-bp(0),0);
     passwordStep(0,bp(3)-bp(2));
 
-    if (!bp(4)) return;
+    if (!confirm) return;
     size_t len = strlen(wPwd);
     if (vkR == 4) {
       if (vkC==1) {
@@ -3297,10 +3974,7 @@ void loopWifi() {
     } else if (vkR == 3 && vkC == 0) {
       if (len) wPwd[len - 1] = 0;
     } else if (vkR == 3 && vkC == 2) {
-      WiFi.disconnect();
-      WiFi.begin(wNet[wSel].ssid.c_str(), wPwd);
-      memset(wPwd, 0, sizeof(wPwd));
-      wTm = millis(); wSt = W_CONNECTING;
+      if(len)startWifiJoin();
     } else if (!wifiKey(vkR,vkC)) {
       vkPage=vkR=vkC=0;
     } else if (len < sizeof(wPwd) - 1) {
@@ -3308,35 +3982,63 @@ void loopWifi() {
       wPwd[len + 1] = 0;
     }
   } else if (wSt == W_CONNECTING) {
-    unsigned long elapsed = millis() - wTm;
+    uint32_t elapsed = millis() - wTm;
     if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == wNet[wSel].ssid) {
       configTzTime("MSK-3", "pool.ntp.org");
+      wTm=millis();
       wSt = W_CONNECTED;
     } else if (elapsed > 16000) {
       WiFi.disconnect();
       wifiError="Timed out";
       wSt = W_FAILED;
     }
-  } else if (wSt==W_CONNECTED && WiFi.status()!=WL_CONNECTED){
-    wifiError="Link lost";
-    wSt=W_FAILED;
-  }
-  else if(wSt==W_FAILED){
+  } else if(wSt==W_CONNECTED){
+    // Avoid allocating an SSID on each input poll, but don't show an old
+    // network as online if the radio has switched to a different one.
+    bool lost=WiFi.status()!=WL_CONNECTED;
+    if(!lost && uint32_t(millis()-wTm)>=1000){
+      wTm=millis();
+      lost=WiFi.SSID()!=wNet[wSel].ssid;
+    }
+    if(lost){
+      cancelOk=btnState[4];
+      wifiError="Link lost";
+      wSt=W_FAILED;
+    }else if(confirm)wSt=W_START_SCAN;
+  }else if(wSt==W_FAILED){
     if(bp(2))wSt=W_START_SCAN;
-    else if(bp(4))joinSelectedNetwork();
-  }else if(bp(4))wSt=W_START_SCAN;
+    else if(confirm)joinSelectedNetwork();
+  }
 }
 
 void loopTetris() {
   if(tDead) { if(bp(4)) tetrisInit(); return; }
-  if(bp(4)) { paused=!paused; tTk=millis(); return; }
+  uint32_t now=millis();
+  if(bp(4)){
+    if(paused){
+      uint32_t elapsed=now-tPausedAt;
+      tTk+=elapsed;
+      tFlash+=elapsed;
+      tDir=0;tAwaitRelease=tHeld();
+    }else tPausedAt=now;
+    paused=!paused;
+    return;
+  }
   if(paused) return;
-  static uint32_t shiftAt=0;
-  int dir=btnState[3]-btnState[2];
-  bool repeat=dir && millis()-btnPressTime[dir>0?3:2]>260 && millis()-shiftAt>90;
-  if(bp(2)||bp(3)||repeat){
-    if(dir && !tCol(tX+dir,tY,tRot))tX+=dir;
-    shiftAt=millis();
+  byte held=tHeld();
+  tAwaitRelease&=held;
+  held&=~tAwaitRelease;
+  // When both keys briefly overlap, act on the new direction as soon as
+  // it is unambiguous. Releasing just the second key must not double-step.
+  int dir=int(bool(held&8))-int(bool(held&4));
+  if(!(held&12))tDir=0;
+  if(dir){
+    bool repeat=now-uint32_t(btnPressTime[dir>0?3:2])>260 && now-tShiftAt>90;
+    if(dir!=tDir || repeat){
+      if(!tCol(tX+dir,tY,tRot))tX+=dir;
+      tShiftAt=now;
+      tDir=dir;
+    }
   }
   if(bp(0)){
     byte rot=(tRot+1)%4;
@@ -3351,57 +4053,75 @@ void loopTetris() {
       if(!tCol(tX+dx,y,rot)){ tX+=dx; tY=y; tRot=rot; break; }
     }
   }
-  int dropSpeed=btnState[1]?45:max(100,800-90*(tSc/50));
-  if(millis()-tTk>=dropSpeed){
-    tTk=millis();
+  bool down=(held&2) && !btnState[0];
+  uint32_t dropSpeed=down?45:max(100,800-90*min(8,tSc/50));
+  if((down && bp(1)) || now-tTk>=dropSpeed){
+    tTk=now;
     if(!tCol(tX,tY+1,tRot))++tY;
     else tMerge();
   }
 }
 
 void loopSnake() {
-  if(snkDead) { if(bp(4)) snakeInit(); return; }
+  const uint32_t now=millis();
+  if(snkDead){
+    // Only a fresh press should retry after a collision.
+    if(snakeWaitRelease){snakeWaitRelease=btnState[4];return;}
+    if(bp(4)){snakeInit();snakeReady=false;}
+    return;
+  }
   if(snakeReady){
     if(!(bp(0)||bp(1)||bp(2)||bp(3)||bp(4)))return;
     snakeReady=false;
-    snkTk=foodAt=millis();
+    snkTk=foodAt=now;
   }else if(bp(4)){
     if(paused){
-      uint32_t elapsed=uint32_t(millis())-snakePausedAt;
+      uint32_t elapsed=now-snakePausedAt;
       foodAt+=elapsed;
       snkTk+=elapsed;
-    }else snakePausedAt=millis();
+    }else snakePausedAt=now;
     paused=!paused;
     return;
   }
-  if (paused) return;
-  if (!snakeTurned) {
-    if (snkDX == 0 && (bp(2) || bp(3))) {
-      snkDX = bp(2) ? -1 : 1; snkDY = 0; snakeTurned = true;
-    } else if (snkDY == 0 && (bp(0) || bp(1))) {
-      snkDY = bp(0) ? -1 : 1; snkDX = 0; snakeTurned = true;
-    }
+  if(paused)return;
+
+  const bool due=now-snkTk>=uint32_t(snakePeriod());
+  // One legal turn per cell, plus one queued corner before the deadline.
+  // Never replace a committed turn with a late or opposite edge.
+  int8_t dx=snkDX?0:bp(3)-bp(2), dy=snkDY?0:bp(1)-bp(0);
+  if(dx || dy){
+    if(!snakeTurned){snkDX=dx;snkDY=dy;snakeTurned=true;}
+    else if(!due && !snakeQueued.x && !snakeQueued.y)snakeQueued={dx,dy};
+  }
+  if(!due)return;
+  snkTk=now;
+  int8_t nx=snk[0].x+snkDX, ny=snk[0].y+snkDY;
+  bool eating=nx==snkFX && ny==snkFY;
+  bool growing=eating && snkLen<100;
+  snkDead=nx<0 || nx>14 || ny<0 || ny>26;
+  for(int i=0;!snkDead && i<snkLen-(growing?0:1);i++)
+    snkDead=snk[i].x==nx && snk[i].y==ny;
+  if(snkDead){
+    snakeWaitRelease=btnState[4];
+    snakeNewBest=snkScore>hiSnake;
+    saveScore(12,hiSnake,snkScore);
+    return;
   }
 
-  int speed=snakePeriod();
-
-  if(millis() - snkTk > speed) {
-    snkTk = millis();
-    snakeTurned = false;
-    int8_t nx = snk[0].x + snkDX, ny = snk[0].y + snkDY;
-    if(nx < 0 || nx > 14 || ny < 0 || ny > 26) { snkDead = true; saveScore(12, hiSnake, snkScore); return; }
-    bool eating = nx == snkFX && ny == snkFY;
-    bool growing = eating && snkLen < 100;
-    for(int i=0; i<snkLen - (growing ? 0 : 1); i++) if(snk[i].x == nx && snk[i].y == ny) { snkDead = true; saveScore(12, hiSnake, snkScore); return; }
-
-    snakeTail=snk[snkLen-1];
-    if (growing) snkLen++;
-    for(int i = snkLen-1; i > 0; i--) snk[i] = snk[i-1];
-    snk[0].x = nx; snk[0].y = ny;
-    if(eating){
-      snkScore+=uint32_t(millis())-foodAt<5000?2:1;
-      foodAt=millis();sSpawnFood();
-    }
+  snakeTail=snk[snkLen-1];
+  if(growing)snkLen++;
+  for(int i=snkLen-1;i>0;i--)snk[i]=snk[i-1];
+  snk[0]={nx,ny};
+  snakeMoved=true;
+  snakeTurned=snakeQueued.x || snakeQueued.y;
+  if(snakeTurned){
+    snkDX=snakeQueued.x;snkDY=snakeQueued.y;
+    snakeQueued={};
+  }
+  if(eating){
+    int points=now-foodAt<5000?2:1;
+    snkScore+=min(points,INT_MAX-snkScore);
+    foodAt=now;sSpawnFood();
   }
 }
 
@@ -3414,94 +4134,155 @@ int mouseDelta(int tilt){
   return (tilt<0?-speed:speed)/mouseDivisors[mouseSpeed];
 }
 
+void mouseReport(byte buttons,int dx,int dy,int wheel){
+  uint8_t msg[]={buttons,(uint8_t)dx,(uint8_t)dy,(uint8_t)wheel};
+  if(input && isBleConnected){
+    input->setValue(msg,sizeof(msg));
+    input->notify();
+  }
+  mouseState.buttons=buttons;
+  mouseState.stop=dx || dy || wheel;
+}
+
+void resetMouse(){
+  mouseState=MouseInput{};
+  filteredX=filteredY=0;
+}
+
+// Delay the first wheel step briefly so a rolled up+down chord can zero
+// the sensor. A quicker tap still scrolls exactly once on release.
+int mouseWheel(int dir,uint32_t now){
+  auto &m=mouseState;
+  int wheel=0;
+  if(dir!=m.wheelDir){
+    if(m.wheelPending)wheel=m.wheelDir;
+    m.wheelDir=dir;
+    m.wheelPending=dir!=0;
+    m.wheelAt=now+50;
+  }else if(dir && int32_t(now-m.wheelAt)>=0){
+    wheel=dir;
+    m.wheelAt=now+(m.wheelPending?320:92);
+    m.wheelPending=false;
+  }
+  return wheel;
+}
+
 void loopBLE() {
-  if(bp(2)){mouseSpeed=(mouseSpeed+1)%3;savePreferences();}
-  if (!isBleConnected) { lastMouseButtons = 0; mouseWasMoving = false; return; }
-  if (millis() - lastBleTick < 8) return;
-  lastBleTick = millis();
+  auto &m=mouseState;
+  if(bp(2) && !btnState[4]){mouseSpeed=(mouseSpeed+1)%3;savePreferences();}
+  if(!isBleConnected){
+    if(m.online)resetMouse();
+    return;
+  }
+  uint32_t now=millis();
+  byte held=heldArrows();
+  if(!m.online){
+    m.online=true;
+    m.stop=true;
+    m.ignore=held; // Never send keys that were held during pairing.
+    lastBleTick=now-8;
+  }else if(btnJustPressed[4])m.armed=true;
+  m.ignore&=held;
+  held&=~m.ignore;
+  if(bp(2) && m.armed && btnState[4]){
+    m.drag=true;
+    selLongFired=true; // The drag owns this hold until OK is released.
+  }
+  if(!btnState[4]){
+    if(bp(4) && m.armed && !m.drag)m.click=true;
+    m.armed=m.drag=false;
+  }
+  if(now-lastBleTick<8)return;
+  lastBleTick=now;
   readADXL();
+  if(m.zeroed && now-m.zeroedAt>=1200)m.zeroed=false;
 
-  int moveX = 0, moveY = 0, wheel = 0;
-  bool calibrate=btnState[0]&&btnState[1];
-  static bool wasCalibrating=false, primed=false;
-  if(calibrate && !wasCalibrating && sensorReady){
-    zeroX=adxlX;zeroY=adxlY;primed=false;notifyUser("Zero set");
+  if((held&3)==3 && !m.calibrating){
+    if(sensorReady){
+      zeroX=adxlX;zeroY=adxlY;m.primed=false;
+      m.zeroed=true;m.zeroedAt=now;
+    }
+    m.calibrating=true;
+    m.wheelDir=0;
+    m.wheelPending=false;
   }
-  wasCalibrating=calibrate;
+  if(!(held&3))m.calibrating=false;
   int dx=sensorReady?adxlX-zeroX:0,dy=sensorReady?adxlY-zeroY:0;
-  filteredX=primed?(filteredX*2+dx)/3:dx;
-  filteredY=primed?(filteredY*2+dy)/3:dy;
-  primed=sensorReady;
-  if(sensorReady&&!calibrate){
-    moveX=-mouseDelta(filteredX);
-    moveY=mouseDelta(filteredY);
-  }
-  moveX = constrain(moveX, -127, 127); moveY = constrain(moveY, -127, 127);
+  filteredX=m.primed?(filteredX*2+dx)/3:dx;
+  filteredY=m.primed?(filteredY*2+dy)/3:dy;
+  m.primed=sensorReady;
 
-  static int lastScroll=0;
-  static uint32_t nextScroll=0;
-  int scroll=btnState[0]-btnState[1];
-  if(scroll && (scroll!=lastScroll || int32_t(millis()-nextScroll)>=0)){
-    wheel=scroll;
-    nextScroll=millis()+(scroll==lastScroll?92:320);
+  int moveX=0,moveY=0,wheel=0;
+  if(!m.calibrating){
+    wheel=mouseWheel(bool(held&1)-bool(held&2),now);
+    if(sensorReady){
+      moveX=constrain(-mouseDelta(filteredX),-127,127);
+      moveY=constrain(mouseDelta(filteredY),-127,127);
+    }
   }
-  lastScroll=scroll;
-
-  uint8_t currentButtons = 0;
-  if (btnState[4] && !selLongFired) currentButtons |= 1;
-  if (btnState[3]) currentButtons |= 2;
-
-  if (currentButtons != lastMouseButtons || moveX != 0 || moveY != 0 || wheel != 0) {
-    uint8_t msg[] = {currentButtons, (uint8_t)moveX, (uint8_t)moveY, (uint8_t)wheel};
-    if (input != nullptr) { input->setValue(msg, sizeof(msg)); input->notify(); }
-    lastMouseButtons = currentButtons; mouseWasMoving = true;
-  } else if (mouseWasMoving) {
-    uint8_t stopMsg[] = {lastMouseButtons, 0, 0, 0};
-    if (input != nullptr) { input->setValue(stopMsg, sizeof(stopMsg)); input->notify(); }
-    mouseWasMoving = false;
+  byte buttons=held&8?2:0;
+  // A normal click is a down/up pair after a short OK release. Holding
+  // OK to leave the app must never click on the paired computer.
+  if(m.drag)buttons|=1;
+  else if(m.click && !(m.buttons&1)){
+    buttons|=1;
+    m.click=false;
   }
+  if(buttons!=m.buttons || moveX || moveY || wheel || m.stop)
+    mouseReport(buttons,moveX,moveY,wheel);
+}
+
+void resetBalls(){
+  shakeEnergy=0;
+  prev_raw_x=adxlX;prev_raw_y=adxlY;
+  for(auto &ball:balls)ball.vx=ball.vy=0;
 }
 
 void loopADXL() {
-  if (adxlSt == ADXL_MENU) {
-    if(millis()-lastBleTick>=300){readADXL();lastBleTick=millis();}
-    if (bp(0)) { if (adxlSel > 0) adxlSel--; }
-    if (bp(1)) { if (adxlSel < 2) adxlSel++; }
-
-    if (bp(4)) {
-      readADXL();
-      if (adxlSel==2) adxlSt=ADXL_LEVEL;
-      else if (adxlSel == 0) adxlSt = ADXL_CUBE;
-      else {
-        adxlSt = ADXL_BALLS;
-        ballsOpenedAt=millis();
-        shakeEnergy = 0; prev_raw_x = adxlX; prev_raw_y = adxlY;
-        for(int i=0; i<NUM_BALLS; i++) { balls[i].vx = 0; balls[i].vy = 0; }
-      }
+  uint32_t now=millis();
+  if(adxlSt==ADXL_MENU){
+    if(bp(0) && adxlSel>0)--adxlSel;
+    if(bp(1) && adxlSel<2)++adxlSel;
+    if(now-lastAdxlTick>=300 || bp(4)){
+      readADXL();lastAdxlTick=now;
     }
+    if(!bp(4))return;
+    if(adxlSel==2){
+      adxlSt=ADXL_LEVEL;
+      levelChord=levelZeroed=false;
+      if(sensorReady)sampleLevel(true);
+    }else if(adxlSel==0){
+      adxlSt=ADXL_CUBE;
+      cubePrimed=false;
+    }else{
+      adxlSt=ADXL_BALLS;
+      resetBalls();
+    }
+    return;
   }
-  else if (adxlSt == ADXL_CUBE || adxlSt==ADXL_LEVEL) {
-    if (bp(4)) adxlSt = ADXL_MENU;
-    if (millis() - lastBleTick < 40) return;
-    lastBleTick = millis(); readADXL();
-    static bool held=false;
-    bool reset=adxlSt==ADXL_LEVEL && btnState[0] && btnState[1] && sensorReady;
-    if(reset && !held){
-      levelZeroX=adxlX; levelZeroY=adxlY;
-      levelX=levelY=0; notifyUser("Zero set");
-    }
-    held=reset;
-    if(sensorReady){
-      levelX+=(adxlX-levelZeroX-levelX)*0.34f;
-      levelY+=(adxlY-levelZeroY-levelY)*0.34f;
-    }
+  if(bp(4)){adxlSt=ADXL_MENU;return;}
+  if(adxlSt==ADXL_BALLS)return;
+  bool chord=adxlSt==ADXL_LEVEL && btnState[0] && btnState[1];
+  bool reset=chord && !levelChord;
+  levelChord=chord;
+  if(levelZeroed && now-levelZeroAt>=1200)levelZeroed=false;
+  if(now-lastAdxlTick<40 && !reset)return;
+  bool fresh=!sensorReady;
+  readADXL();lastAdxlTick=now;
+  if(!sensorReady){cubePrimed=levelZeroed=false;return;}
+  if(adxlSt!=ADXL_LEVEL)return;
+  if(reset && (adxlX || adxlY || adxlZ)){
+    levelZeroX=adxlX;levelZeroY=adxlY;levelZeroZ=adxlZ;
+    levelZeroAt=now;levelZeroed=true;
   }
-  else if (adxlSt == ADXL_BALLS && bp(4)) adxlSt = ADXL_MENU;
+  sampleLevel(fresh || reset);
 }
 
 void updateBalls() {
+    bool fresh=!sensorReady;
     readADXL();
     if(!sensorReady)return;
+    if(fresh)resetBalls();
     float jerk_x = adxlX - prev_raw_x; float jerk_y = adxlY - prev_raw_y;
     prev_raw_x = adxlX; prev_raw_y = adxlY;
 
@@ -3526,7 +4307,9 @@ void updateBalls() {
 
     for (int i = 0; i < NUM_BALLS; i++) {
       balls[i].vx += gx; balls[i].vy += gy;
-      balls[i].vx *= FRICTION; balls[i].vy *= FRICTION;
+      // Limit travel on each axis to the smallest ball diameter per frame.
+      balls[i].vx=max(-8.f,min(8.f,balls[i].vx*FRICTION));
+      balls[i].vy=max(-8.f,min(8.f,balls[i].vy*FRICTION));
 
       if (abs(balls[i].vx) < 0.15f && abs(gx) < 0.1f) balls[i].vx = 0;
       if (abs(balls[i].vy) < 0.15f && abs(gy) < 0.1f) balls[i].vy = 0;
@@ -3537,7 +4320,7 @@ void updateBalls() {
       else if (balls[i].x > 63 - balls[i].radius) { balls[i].x = 63 - balls[i].radius; balls[i].vx = -balls[i].vx * currentRestitution; }
 
       if (balls[i].y < balls[i].radius) { balls[i].y = balls[i].radius; balls[i].vy = -balls[i].vy * currentRestitution; }
-      else if (balls[i].y > 127 - balls[i].radius) { balls[i].y = 127 - balls[i].radius; balls[i].vy = -balls[i].vy * currentRestitution; }
+      else if (balls[i].y > ballFloor - balls[i].radius) { balls[i].y = ballFloor - balls[i].radius; balls[i].vy = -balls[i].vy * currentRestitution; }
     }
 
     for (int i = 0; i < NUM_BALLS; i++) {
@@ -3572,7 +4355,7 @@ void updateBalls() {
     // Pair separation can push an outer ball through a wall.
     for(auto &b:balls){
       b.x=max(b.radius,min(63.f-b.radius,b.x));
-      b.y=max(b.radius,min(127.f-b.radius,b.y));
+      b.y=max(b.radius,min(float(ballFloor)-b.radius,b.y));
     }
 }
 
@@ -3586,13 +4369,20 @@ void loopDoom() {
   if(paused){
     if(bp(4)){
       paused=false;
+      arenaArrows.reset();
       wave_start_time+=uint32_t(millis())-mapOpenedAt;
       doomLastFrameTime=millis()-33;
     }
     return;
   }
-  if(player.health>0 && btnState[0] && btnState[1]){
-    paused=true;mapOpenedAt=millis();return;
+  if(player.health>0){
+    arenaArrows.scan();
+    if(btnState[0] && btnState[1] && !(arenaArrows.blocked&3)){
+      paused=true;mapOpenedAt=millis();
+      arenaAction=false;
+      return;
+    }
+    if(bp(4) && player.ammo>0)arenaAction=true;
   }
   if (doomRunning && player.health<=0 && bp(4)) {
     saveScore(16,hiDoom,current_wave);
@@ -3601,17 +4391,22 @@ void loopDoom() {
 }
 
 void loopNotes() {
-  int activeCount = 0; for (int i = 0; i < MAX_NOTES; i++) if (notes[i].inUse) activeCount++;
-
+  const bool moving=bp(0)||bp(1)||bp(2)||bp(3);
+  if(moving || bp(4))noteSaveError=false;
   if (nSt == N_LIST) {
-    if (bp(0)) { if (nSel > 0) nSel--; }
-    if (bp(1) && nSel < min(activeCount,MAX_NOTES-1)) ++nSel;
-    if (bp(3) && nSel<activeCount) {
-      notes[nSel].isTicked=!notes[nSel].isTicked;
-      saveNotes();
+    int activeCount=noteCount();
+    if(bp(0) || bp(1)){
+      if(bp(0) && nSel>0)--nSel;
+      else if(bp(1) && nSel<min(activeCount,MAX_NOTES-1))++nSel;
       return;
     }
-    if (bp(4)) {
+    if (bp(3) && nSel<activeCount) {
+      draft=notes[nSel];
+      draft.isTicked=!draft.isTicked;
+      saveNote(draft);
+      return;
+    }
+    if (bp(4) && !moving) {
       if (nSel == activeCount) {
         draft = Note{};
         nKbdBuf[0] = 0; nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TITLE;
@@ -3619,48 +4414,42 @@ void loopNotes() {
     }
   }
   else if (nSt == N_ACTION) {
-    if (bp(0)) { if (nActSel > 0) nActSel--; } if (bp(1)) { if (nActSel < 4) nActSel++; }
-    if (bp(2)) { nSt = N_LIST; return; }
-
+    if (bp(0) && nActSel>0)--nActSel;
+    if (bp(1) && nActSel<4)++nActSel;
+    if (bp(2)) nSt=N_LIST;
+    if(moving)return;
     if (bp(4)) {
       draft = notes[nSel];
       if (nActSel == 0) { strcpy(nKbdBuf, draft.text); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TEXT; }
       else if (nActSel == 1) { strcpy(nKbdBuf, draft.title); nKbdX = 0; nKbdY = 0; nSt = N_EDIT_TITLE; }
       else if (nActSel == 2) { nSt = N_LOOK; }
       else if (nActSel == 3) { nActSel = 0; nSt = N_DEL; }
-      else if (nActSel == 4) { notes[nSel].isTicked = !notes[nSel].isTicked; nSt = N_LIST; saveNotes(); }
+      else if (nActSel == 4) { draft.isTicked=!draft.isTicked; saveNote(draft); }
     }
   }
   else if (nSt == N_LOOK) {
     if (bp(2) || bp(4)) { nSt = N_ACTION; }
   }
   else if (nSt == N_DEL) {
-    if (bp(2)) nActSel = 0; if (bp(3)) nActSel = 1;
-    if (bp(4)) {
-      if (nActSel == 1) {
-        notes[nSel].inUse = false;
-        for (int i = nSel; i < MAX_NOTES - 1; i++) notes[i] = notes[i + 1];
-        notes[MAX_NOTES - 1] = Note{};
-        if (nSel > 0) nSel--; saveNotes();
-      }
-      nSt = N_LIST;
+    // A direction and an OK release in one poll cannot confirm a new choice.
+    if(bp(2))nActSel=0;
+    else if(bp(3))nActSel=1;
+    if(bp(4) && !moving){
+      if(!nActSel)nSt=N_LIST;
+      else if(!saveNote(Note{}))nActSel=0;
     }
   }
   else if (nSt == N_EDIT_TITLE || nSt == N_EDIT_TEXT) {
     if (bp(0)) nKbdY = (nKbdY + 7) % 8; if (bp(1)) nKbdY = (nKbdY + 1) % 8;
     if (bp(2)) nKbdX = (nKbdX + 4) % 5; if (bp(3)) nKbdX = (nKbdX + 1) % 5;
-
-    if (bp(4)) {
+    if (bp(4) && !moving) {
       char c = N_KBD_LAYOUT[nKbdY][nKbdX];
       int len = strlen(nKbdBuf);
       if (c == 'V') {
         if (nSt == N_EDIT_TITLE) {
-          strcpy(draft.title, len > 0 ? nKbdBuf : "note");
-          if (draft.inUse) {
-            notes[nSel] = draft;
-            nSt = N_LIST;
-            saveNotes();
-          } else {
+          strcpy(draft.title,noteName(nKbdBuf));
+          if (draft.inUse)saveNote(draft);
+          else {
             nKbdBuf[0] = 0;
             nKbdX = nKbdY = 0;
             nSt = N_EDIT_TEXT;
@@ -3668,30 +4457,35 @@ void loopNotes() {
         } else {
           strcpy(draft.text, nKbdBuf);
           draft.inUse = true;
-          notes[nSel] = draft;
-          nSt = N_LIST; saveNotes();
+          saveNote(draft);
         }
       } else if (c == 'X') { nSt = N_LIST; }
       else if (c == '<') { if (len > 0) nKbdBuf[len - 1] = '\0'; }
-      else if (len < (nSt == N_EDIT_TEXT ? 31 : 11)) { nKbdBuf[len] = (c == '_') ? ' ' : c; nKbdBuf[len + 1] = '\0'; }
+      else if (len < noteLimit()) { nKbdBuf[len] = (c == '_') ? ' ' : c; nKbdBuf[len + 1] = '\0'; }
     }
   }
 }
 
 void loopMath() {
-  if (mgSt == MG_PLAY) {
-    if (millis() - mgStartTime >= 15000) {
-      attempts++;mathTimedOut=true;
-      mgSt=MG_OVER; saveScore(20,hiMath,mgLevel);return;
-    }
+  if(mgSt!=MG_PLAY){
+    if(bp(4))mathInit();
+    return;
+  }
+  mathTimedOut=uint32_t(millis()-mgStartTime)>=15000;
+  if(!mathTimedOut){
     if(bp(0) && mgSel>0)--mgSel;
     if(bp(1) && mgSel<3)++mgSel;
-    if (bp(4)) {
-      attempts++;
-      if (mgOpts[mgSel] == mgAns) { correct++;mgLevel++; mathGenerate();notifyUser("Correct"); }
-      else { mgSt=MG_OVER;saveScore(20,hiMath,mgLevel); }
-    }
-  } else if (mgSt == MG_OVER || mgSt == MG_WIN) { if (bp(4)) { mgSt = MG_PLAY; mgLevel = 1; mathGenerate(); } }
+    if(!bp(4))return;
+  }
+  if(attempts<INT_MAX)++attempts;
+  if(!mathTimedOut && mgOpts[mgSel]==mgAns){
+    if(correct<INT_MAX)++correct;
+    if(mgLevel<INT_MAX)++mgLevel;
+    mathGenerate();
+  }else{
+    mgSt=MG_OVER;
+    saveScore(20,hiMath,mgLevel);
+  }
 }
 
 // A portrait scanline occupies one bit in each of eight SSD1306 pages.
@@ -3707,10 +4501,59 @@ int pageIdentity(){
     case M_WIFI:return 60+wSt;
     case M_CALC:return 80+(historyPos>=0);
     case M_MATH:return 82+mgSt;
+    case M_DOOM:return 110+(arena::choosing?0:paused?1:player.health<=0?2:3);
     case M_SNAKE:return 86+(snakeReady?0:snkDead?2:paused?3:1);
     case M_TETRIS:return 90+(tDead?2:paused?1:0);
     case M_RACER:return 94+(startingRace?0:rGameOver?2:paused?3:1);
     default:return 100+int(activeApp);
+  }
+}
+// Bind OK and held arrows to the page where each press began. A timeout,
+// a scan completing, or a rolling press must never confirm the new screen.
+void routeButtons(uint32_t now){
+  static uint32_t repeatAt[4];
+  static int source[5]={-1,-1,-1,-1,-1};
+  const int page=pageIdentity();
+  bool repeatNav=!targetCameraX || activeApp==M_CALC ||
+    (activeApp==M_WIFI && (wSt==W_LIST || wSt==W_KEYBOARD)) ||
+    (activeApp==M_NOTES && nSt!=N_DEL);
+  bool cursor=!targetCameraX || activeApp==M_CALC || activeApp==M_MATH ||
+    activeApp==M_WIFI || activeApp==M_TIME || activeApp==M_NOTES ||
+    (activeApp==M_ADXL && adxlSt==ADXL_MENU) ||
+    (activeApp==M_DOOM && arena::choosing);
+  if(btnJustPressed[4])source[4]=page;
+  bool pressed=btnJustPressed[4];
+  for(byte i=0;i<4;i++){
+    bool shortcut=i>=2 && (!targetCameraX ||
+      (activeApp==M_NOTES && nSt!=N_EDIT_TITLE && nSt!=N_EDIT_TEXT) ||
+      (activeApp==M_WIFI && wSt==W_LIST));
+    if(btnJustPressed[i]){
+      source[i]=page;
+      repeatAt[i]=now+360;
+      if(cursor && (btnState[4] || btnJustReleased[4]))source[4]=-1;
+    }else if(btnState[i] && repeatNav && !shortcut && source[i]==page &&
+             !btnState[4] && !btnJustReleased[4] && !btnState[i^1] &&
+             int32_t(now-repeatAt[i])>=0){
+      btnJustPressed[i]=true;
+      repeatAt[i]=now+126;
+    }
+    pressed|=btnJustPressed[i];
+  }
+  // Equal-time opposites cancel. In a rolling reversal only the new edge
+  // counts, and the original direction cannot start repeating by itself.
+  for(byte i=0;i<4;i+=2){
+    if(!btnState[i] || !btnState[i+1])continue;
+    if(btnJustPressed[i]==btnJustPressed[i+1]){
+      if(btnJustPressed[i])source[i]=source[i+1]=-1;
+      btnJustPressed[i]=btnJustPressed[i+1]=false;
+    }else source[btnJustPressed[i]?i+1:i]=-1;
+  }
+  if(btnJustReleased[4] && source[4]!=page)btnJustReleased[4]=false;
+  if(selLongTriggeredNow)memset(btnJustPressed,0,sizeof(btnJustPressed));
+  // On the next input, finish revealing the page before moving its cursor.
+  if(pressed){
+    pageMoving=false;
+    cameraX=targetCameraX;
   }
 }
 void composePage(bool landscape){
@@ -3719,7 +4562,9 @@ void composePage(bool landscape){
   static uint32_t began=0;
   static bool reverse=false;
   int id=pageIdentity();
-  if(firstFrame || !motion || landscape || cameraX!=targetCameraX){
+  bool game=targetCameraX && (activeApp==M_RACER || activeApp==M_SNAKE ||
+                             activeApp==M_TETRIS || activeApp==M_MATH);
+  if(firstFrame || !motion || game || landscape || cameraX!=targetCameraX){
     pageMoving=false;
   }else if(last!=id){
     memcpy(previous,sent,sizeof(previous));
@@ -3744,7 +4589,7 @@ void composePage(bool landscape){
   }
 }
 
-unsigned long lastRender = 0;
+uint32_t lastRender = 0;
 
 void setup() {
   setCpuFrequencyMhz(160);
@@ -3778,32 +4623,55 @@ void setup() {
   bootAt=millis();
 }
 
+// Prefer a temporary header to an overlay on the active key or playfield.
+// The smallest headers are nine rows, enough for a 5x7 label and its margins.
+void drawNotice(bool landscape){
+  if(!toastText)return;
+  bool saved=!strcmp(toastText,"Saved");
+  if(uint32_t(millis()-toastAt)>=1400 ||
+     (saved && (!targetCameraX || activeApp!=M_NOTES || nSt!=N_LIST))){
+    toastText=nullptr;
+    return;
+  }
+  if(saved)return; // Shown beside the note count.
+  int x=0,y=0,height=11;
+  if(landscape){
+    x=paused?64:32;height=12;
+  }else if(!targetCameraX){
+    if(settingsOpen)height=12;
+  }else switch(activeApp){
+    case M_NOTES:
+      height=nSt==N_LIST?15:nSt==N_DEL?14:9;
+      break;
+    case M_CALC:
+      height=historyPos<0?9:11;
+      break;
+    case M_MATH:height=14;break;
+    case M_RACER:height=18;break;
+    case M_SNAKE:height=10;break;
+    case M_ADXL:
+      if(adxlSt==ADXL_BALLS && sensorReady){y=118;height=10;}
+      else height=12;
+      break;
+    case M_BLE:height=12;break;
+    default:break;
+  }
+  display.fillRect(x,y,64,height,BLACK);
+  ui::center(x,y+(height-7)/2,toastText);
+  display.fillRect(x,y,64,height,SSD1306_INVERSE);
+}
+
+void applyPalette(bool landscape){
+  if(theme && !landscape)
+    for(int i=0;i<1024;i++)display_buf[i]^=255;
+}
+
 void loop() {
   updateClock();
-  if(counting && !timerLeft()){
-    lastActivity=millis();
-    counting=false;remainingMs=0;notifyUser("Time up!");
-  }
+  serviceClock();
   if(isWifiApStarted) server.handleClient();
   updateButtons();
-  // Only repeat directional navigation. Never repeat OK or game actions.
-  static uint32_t repeatAt[4];
-  bool repeatNav=!targetCameraX || activeApp==M_CALC ||
-    (activeApp==M_WIFI && (wSt==W_LIST || wSt==W_KEYBOARD)) ||
-    (activeApp==M_NOTES && nSt!=N_DEL);
-  uint32_t now=millis();
-  for(byte i=0;i<4;i++){
-    bool horizontal=i>=2 && (!targetCameraX ||
-      (activeApp==M_NOTES && nSt!=N_EDIT_TITLE && nSt!=N_EDIT_TEXT) ||
-      (activeApp==M_WIFI && wSt==W_LIST));
-    if(btnJustPressed[i] || !repeatNav || horizontal)repeatAt[i]=now+360;
-    else if(btnState[i] && int32_t(now-repeatAt[i])>=0){
-      btnJustPressed[i]=true;
-      repeatAt[i]=now+126;
-    }
-  }
-  for(byte i=0;i<4;i+=2)
-    if(btnState[i] && btnState[i+1])btnJustPressed[i]=btnJustPressed[i+1]=false;
+  routeButtons(millis());
   for (byte i=0; i<5; ++i) if (btnState[i]) lastActivity=millis();
   static bool dimmed=false;
   bool idle=autoDim && targetCameraX==0 && (uint32_t)millis()-lastActivity>=60000;
@@ -3820,12 +4688,15 @@ void loop() {
       settingRow = 0;
     }
     else if (targetCameraX > 0) {
-       if (activeApp == M_BLE && isBleConnected && input != nullptr) {
-           uint8_t releaseMsg[] = {0, 0, 0, 0}; input->setValue(releaseMsg, sizeof(releaseMsg)); input->notify(); lastMouseButtons = 0;
+       if(activeApp==M_BLE){
+         mouseReport(0,0,0,0);
+         resetMouse();
        }
        if (activeApp == M_DOOM) {
            display.setRotation(3);
-           doomRunning = false;
+           doomRunning=false;invert_screen=false;
+           paused=false;arenaAction=false;
+           firstFrame=true;cameraX=0;
        }
        targetCameraX = 0;
        toastText=nullptr;
@@ -3835,11 +4706,12 @@ void loop() {
            WiFi.softAPdisconnect(true);
            isWifiApStarted = false;
          }
+         memset(setupPassword,0,sizeof(setupPassword));
          if (wSt == W_CONNECTING) WiFi.disconnect();
          WiFi.scanDelete();
          memset(wPwd, 0, sizeof(wPwd));
          for (int i=0; i<12; i++) wNet[i].ssid = "";
-         wCt = 0; wSt = W_START_SCAN;
+         wCt = 0; wSel = 0; wSt = W_START_SCAN;
        }
     }
   }
@@ -3860,7 +4732,7 @@ void loop() {
   bool resting=!targetCameraX && !cameraX && !slide && !pageMoving &&
                !toastText && !settingsOpen && uint32_t(millis()-bootAt)>800 &&
                uint32_t(millis()-lastActivity)>500;
-  if (millis() - lastRender >= (idle?200:resting?100:28)) {
+  if (uint32_t(millis()-lastRender) >= (idle?200u:resting?100u:28u)) {
     lastRender = millis();
     updateAnimations();
     if (targetCameraX == 64 && cameraX > 59.0) {
@@ -3883,25 +4755,16 @@ void loop() {
         case M_ADXL: drawADXL(aOx); break;
         case M_NOTES: drawNotes(aOx); break; case M_MATH: drawMath(aOx); break;
         case M_DOOM:
-          if (isDoomFull) {
-            if (!doomRunning) {
-              display.setRotation(0);
-              arena::choosing=true;
-              doomRunning = true;
-            }
-            runDoomFrame();
-          } else {
-            display.setRotation(3);
-            ui::center(aOx,60,"DOOM");
-          }
+          display.setRotation(0);
+          runDoomFrame();
           break;
       }
     }
-    if (btnState[4] && !selLongFired && !isDoomFull) {
-      int progress = millis()-btnPressTime[4];
-      if (progress>160) {
-        display.fillRect(0,125,64,3,BLACK);
-        display.fillRect(0,126,min(64,(progress-160)*64/440),2,WHITE);
+    if(btnState[4] && !selLongFired && !isDoomFull){
+      uint32_t progress=millis()-btnPressTime[4];
+      if(progress>160){
+        display.fillRect(0,126,64,2,BLACK);
+        display.fillRect(0,126,min(64,int(progress-160)*64/440),2,WHITE);
       }
     }
     uint32_t age=uint32_t(millis())-bootAt;
@@ -3915,28 +4778,8 @@ void loop() {
       }
       ui::meter(0,81,age,640);
     }
-    bool mathOpen=targetCameraX && activeApp==M_MATH;
-    bool saved=toastText && !strcmp(toastText,"Saved");
-    uint32_t toastAge=uint32_t(millis())-toastAt;
-    if(saved){
-      if(activeApp!=M_NOTES || nSt!=N_LIST || toastAge>=1400)toastText=nullptr;
-    }else if(toastText && toastAge<(mathOpen?480u:1400u)){
-      int tx=isDoomFull?32:0, ty=isDoomFull?3:mathOpen?0:109;
-      if(motion)ty-=max(0,9-int(toastAge)/10);
-      display.fillRoundRect(tx,ty,64,17,5,BLACK);
-      if(!strcmp(toastText,"Zero set")){
-        orbit::symbol(tx+2,ty+3,orbit::Success);
-        ui::text(tx+14,ty+5,toastText);
-      }else if(mathOpen && !strcmp(toastText,"Correct")){
-        arcade::verdict(tx+6,ty+5,true);
-        ui::text(tx+18,ty+5,toastText);
-      }else ui::center(tx,ty+5,toastText);
-      ui::focus(tx+1,ty+1,62,15);
-    }
-    else toastText=nullptr;
-    if(theme && !isDoomFull){
-      for(int i=0;i<1024;i++)display_buf[i]^=255;
-    }
+    drawNotice(isDoomFull);
+    applyPalette(isDoomFull);
     composePage(isDoomFull);
     if(firstFrame || memcmp(sent,display_buf,sizeof(sent))){
       display.display();
