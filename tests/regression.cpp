@@ -5,8 +5,43 @@ void keys(const char* sequence) {
   while (*sequence) cKey(*sequence++);
 }
 
-int main() {
+#include "system.inc"
+#include "journey.inc"
+#include "notices.inc"
+#include "arena.inc"
+#include "adxl.inc"
+#include "mouse.inc"
+#include "math.inc"
+#include "racer.inc"
+#include "snake.inc"
+#include "blocks.inc"
+#include "wifi.inc"
+#include "notes.inc"
+#include "calculator.inc"
+#include "clock.inc"
+
+int main(int argc, char **argv) {
   setup();
+  // Separate processes give every suite a fresh power-on state.
+  if(argc==2){
+    if(!strcmp(argv[1],"system"))testSystemReview();
+    else if(!strcmp(argv[1],"clock"))testClockReview();
+    else if(!strcmp(argv[1],"calculator"))testCalculatorReview();
+    else if(!strcmp(argv[1],"notes"))testNotesReview();
+    else if(!strcmp(argv[1],"wifi"))testWifiReview();
+    else if(!strcmp(argv[1],"blocks"))testBlocksReview();
+    else if(!strcmp(argv[1],"snake"))testSnakeReview();
+    else if(!strcmp(argv[1],"racer"))testRacerReview();
+    else if(!strcmp(argv[1],"math"))testMathReview();
+    else if(!strcmp(argv[1],"mouse"))testMouseReview();
+    else if(!strcmp(argv[1],"adxl"))testAdxlReview();
+    else if(!strcmp(argv[1],"arena"))testArenaReview();
+    else if(!strcmp(argv[1],"notices"))testNoticesReview();
+    else if(!strcmp(argv[1],"journey"))testJourneyReview();
+    else return 2;
+    printf("Passed %s\n",argv[1]);
+    return 0;
+  }
   keys("1/3="); assert(fabs(atof(dv)-1.0/3)<1e-8);
   keys("C1/10000="); assert(atof(dv)==.0001);
   keys("C9nR"); assert(!strcmp(dv,"ERR") && !strcmp(calcError,"Domain")); keys("C");
@@ -278,7 +313,7 @@ int main() {
   strcpy(wPwd,"abc");btnJustReleased[4]=true;loopWifi();btnJustReleased[4]=false;
   assert(!strcmp(wPwd,"abc") && vkPage==0 && vkR==0 && vkC==0);
   // A failed join offers a second attempt without losing the selected network.
-  wCt=3;wSel=1;wSt=W_FAILED;wNet[1].locked=true;
+  wCt=3;wSel=1;wSt=W_FAILED;wNet[1].ssid="Studio";wNet[1].locked=true;
   btnJustReleased[4]=true;loopWifi();btnJustReleased[4]=false;
   assert(wSt==W_KEYBOARD && wSel==1 && !wPwd[0]);
   // Page 10 has five characters. Every arrow movement must land on a

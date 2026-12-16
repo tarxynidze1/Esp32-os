@@ -40,17 +40,22 @@ int analogRead(int){return 0;}
 unsigned esp_random(){return (unsigned)rand()+32572356u;}
 struct { NOOP(begin) NOOP(println) } Serial;
 struct {
-  byte data[512]{};
-  bool begin(int){return true;} bool commit(){return true;}
+  byte data[512]{},committed[512]{};
+  bool commitOK=true;
+  bool begin(int){return true;}
+  bool commit(){
+    if(commitOK)memcpy(committed,data,sizeof(data));
+    return commitOK;
+  }
   template<class T> void get(int pos,T& v){memcpy(&v,data+pos,sizeof(v));}
   template<class T> void put(int pos,const T& v){memcpy(data+pos,&v,sizeof(v));}
   byte read(int pos){return data[pos];}
 } EEPROM;
 struct {
   byte data[6]{};
-  int pos=0, count=6;
+  int pos=0, count=6, error=0, writes=0;
   NOOP(begin) NOOP(setClock) NOOP(beginTransmission) NOOP(write)
-  int endTransmission(bool=true){return 0;}
+  int endTransmission(bool stop=true){if(stop)writes++;return error;}
   int requestFrom(int,int,bool){pos=0;return count;}
   int read(){return data[pos++];}
 } Wire;
@@ -73,10 +78,12 @@ struct Adafruit_SSD1306 {
 struct IP {String toString(){return "192.0.2.12";}};
 struct {
   int result=0;
+  const char* const* names=nullptr;
+  bool joinBlocked=false;
   String network="test";
   int link=WL_CONNECTED;
   uint32_t scanAt=0;
-  void begin(String name,String){ network=name; link=WL_CONNECTED; }
+  void begin(String name,String){ network=name; link=joinBlocked?0:WL_CONNECTED; }
   void disconnect(){link=0;}
   NOOP(scanDelete) NOOP(softAPdisconnect)
   bool softAP(String,String){return true;}
@@ -84,7 +91,11 @@ struct {
   IP localIP(){return {};}
   int scanNetworks(bool){scanAt=tick;return WIFI_SCAN_RUNNING;}
   int scanComplete(){return scanAt && tick-scanAt<800?WIFI_SCAN_RUNNING:result;}
-  String SSID(int i=-1){return i<0?network:i==0?"Studio":i==1?"Wokwi-GUEST":"Demo Net";}
+  String SSID(int i=-1){
+    if(i<0)return network;
+    if(names && i<result)return names[i];
+    return i==0?"Studio":i==1?"Wokwi-GUEST":"Demo Net";
+  }
   int encryptionType(int i){return i==1?WIFI_AUTH_OPEN:99;}
   int RSSI(int i=0){return -45-17*i;}
   int status(){return link;}
@@ -102,7 +113,13 @@ struct WebServer {
 };
 struct BLECharacteristic {
   byte report[4]{};
-  void setValue(const byte* b,size_t n){assert(n==4); memcpy(report,b,n);}
+  unsigned clicks=0,scrolls=0;
+  void setValue(const byte* b,size_t n){
+    assert(n==4);
+    if((b[0]&1) && !(report[0]&1))clicks++;
+    if(b[3])scrolls++;
+    memcpy(report,b,n);
+  }
   void setValue(String){}
   NOOP(notify)
 };

@@ -1,95 +1,251 @@
 <!doctype html>
 <html lang="ru">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TRXN · Pocket OS</title>
+<title>TRXN Pocket OS · Симулятор</title>
 <style>
 *{box-sizing:border-box}
-:root{color-scheme:light;--accent:#d74519;--fg:#202322;--paper:#f4f3ef}
-body{margin:0;color:var(--fg);background:var(--paper);font:16px/1.45 system-ui,sans-serif}
-main{min-height:100svh;display:grid;align-items:center;justify-content:center;grid-template-columns:350px 330px;gap:clamp(40px,7vw,120px);padding:36px}
-h1{font-size:54px;line-height:1;letter-spacing:-3px;margin:16px 0 28px}
-h2{font-size:21px;margin:24px 0 6px;letter-spacing:-.6px}
-p{margin:0 0 16px}
-.mono,small{font:bold 12px/1.4 monospace;letter-spacing:1px}
-mark{background:var(--accent);color:white;padding:4px 8px;border-radius:4px}
-.unit{justify-self:center;background:linear-gradient(115deg,#474a4a,#34383a 28%,#2f3233 90%);box-shadow:inset 2px 2px 3px #ffffff60,inset -2px -2px 2px #0006,0 7px 0 #17191a,0 14px 12px #28262033,10px 27px 38px #28262038;border-radius:32px 32px 53px 53px;width:288px;padding:19px 25px 32px;user-select:none;-webkit-user-select:none}
-.brand,.meta,.foot,label{display:flex;align-items:center;justify-content:space-between}
-.brand{color:#e6e4db;letter-spacing:2px;padding:0 5px 12px;font:bold 15px monospace}
-.brand i{width:6px;height:6px;border-radius:50%;background:#ff713d;box-shadow:0 0 7px #ff713d60}
-.screen{display:grid;place-items:center;background:#000;border:5px solid #17191a;box-shadow:0 1px 1px #ffffff40,inset 0 2px 6px black;border-radius:16px;height:418px}
-canvas{width:192px;height:384px;image-rendering:pixelated}
-.unit:has(.wide){width:350px;padding-inline:16px}
-.unit:has(.wide) .screen{height:190px}
-canvas.wide{width:100%;height:auto;max-width:384px;aspect-ratio:2}
-.pad button[data-k]:not([data-k="4"])::before{
- content:"";display:block;width:17px;height:13px;background:currentColor;margin:auto;
- clip-path:polygon(50% 0,100% 100%,0 100%)
-}
+:root{color-scheme:light;--fg:#202421;--muted:#595e59;--line:#cfd1c9;--orange:#ca471b;--green:#24654a;--mono:'SFMono-Regular',Consolas,'Liberation Mono',monospace}
+body{margin:0;color:var(--fg);background:#f5f4ef;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+main{width:min(100%,1080px);min-height:100svh;margin:auto;padding:36px 48px;display:grid;align-items:center;justify-content:center;grid-template-columns:minmax(350px,458px) minmax(352px,420px);gap:clamp(36px,7vw,100px)}
+button,input,select{margin:0;font:inherit;color:inherit;cursor:pointer}
+button{border:0;background:none;padding:0}
+button:disabled{opacity:.5;cursor:progress}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,canvas:focus-visible{outline:3px solid #1977ae;outline-offset:3px}
+svg{fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round;flex:none}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(40px,4.2vw,52px);font-weight:720;letter-spacing:-.056em;line-height:1.06;margin:18px 0}
+h2{font-size:22px;letter-spacing:-.035em;line-height:1.2}
+h3{font-size:17px;letter-spacing:-.022em}
+.row,.switches,.switches label{display:flex;align-items:center;justify-content:space-between;gap:12px}
+a,.link,.local,footer button,.shortcuts span{display:inline-flex;align-items:center;justify-content:center;gap:7px}
+a,.link{color:inherit;text-decoration:none;font-size:14px;font-weight:600;min-height:32px}
+a:hover,.link:hover,#reset:hover{text-decoration:underline;text-underline-offset:4px}
+.local{font:600 11px/1.2 var(--mono);letter-spacing:.085em;text-transform:uppercase;color:var(--green)}
+.local i,.brand i{height:7px;width:7px;background:#367e58;border-radius:100%}
+.shortcuts{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;color:var(--muted);font-size:13px}
+.shortcuts span{gap:4px;white-space:nowrap}
+kbd{min-width:23px;padding:0 5px;text-align:center;border-radius:5px;border:1px solid #c9cac4;box-shadow:0 1px 0 #c9cac4;background:#fffefa;font:600 12px/21px var(--mono);color:#333833}
+kbd:last-of-type{margin-right:2px}
+.guide{margin:24px 0 18px;padding:18px 20px;min-height:134px;border:1px solid #dadbd3;background:#fffefa;border-radius:15px}
+.oled{font:12px var(--mono);color:var(--muted);white-space:nowrap}
+.oled b{color:var(--fg)}
+#guide{margin-top:9px;color:#434744;line-height:1.5}
+.motion,.signals{padding:0 2px 15px;border-bottom:1px solid var(--line)}
+.motion .row{margin-bottom:5px}
+.link{color:#a63611}
+.axis{display:grid;grid-template-columns:16px 1fr 40px;gap:14px;height:34px;align-items:center;font:600 14px var(--mono)}
+.axis output{text-align:right;font-weight:400;color:var(--muted)}
+.axis input{width:100%;height:28px;appearance:none;background:linear-gradient(to right,#c0c3bc,#c0c3bc) no-repeat center/100% 3px}
+.axis input::-webkit-slider-thumb{appearance:none;width:17px;height:17px;border-radius:100%;background:var(--orange);box-shadow:0 1px 3px #0002,inset 0 1px 1px #fff5}
+.axis input::-moz-range-thumb{width:17px;height:17px;border:0;border-radius:100%;background:var(--orange)}
+.signals{padding-top:12px;font-size:14px}
+.switches label,.failure{min-height:36px;cursor:pointer}
+.switches label{gap:14px}
+input[type=checkbox]{appearance:none;flex:none;width:36px;height:21px;border-radius:12px;background:#858983;box-shadow:inset 0 1px 2px #0002}
+input[type=checkbox]::before{content:"";display:block;width:15px;height:15px;margin:3px;border-radius:100%;background:white;box-shadow:0 1px 3px #0003}
+input[type=checkbox]:checked{background:var(--orange)}
+input[type=checkbox]:checked::before{transform:translateX(15px)}
+.network{margin:6px 0}
+select{max-width:79%;font-size:14px;min-height:36px;border-radius:8px;border:1px solid #bfc2ba;background:#fffefa;padding:3px 8px}
+#simulation:not(:empty){font-size:13px;color:var(--green);margin-top:5px}
+footer{padding-top:17px}
+footer button{padding:0 14px;min-height:40px;border-radius:9px;font-size:14px;font-weight:600}
+#reboot{color:#fffefa;background:#272b28}
+#reboot:hover{background:#414640}
+#reset{color:var(--muted);font-weight:500;padding-inline:3px}
+footer p{font-size:13px;line-height:1.5;color:var(--muted);margin:14px 0 0}
+/* The case is independent of the OLED framebuffer. */
+.desk{position:relative;display:grid;place-items:center;isolation:isolate}
+.desk:before{content:"";position:absolute;inset:-28px -34px;z-index:-1;background:radial-gradient(#9a9e9677 .85px,transparent 1px) center/14px 14px;mask-image:radial-gradient(ellipse,#000 20%,transparent 73%)}
+.unit{box-sizing:border-box;position:relative;width:286px;padding:18px 24px 28px;border-radius:32px 32px 49px 49px;color:#edece6;background:linear-gradient(115deg,#535654,#3c403e 24%,#333734 85%);box-shadow:inset 2px 2px 2px #ffffff42,inset -2px -2px 2px #0e100f66,0 6px 0 #1c201f,0 15px 14px -5px #0b0c0b59,6px 34px 44px -12px #29261755;user-select:none;-webkit-user-select:none}
+.brand,.meta{display:flex;align-items:center;font:12px var(--mono);letter-spacing:.15em}
+.brand{padding:0 5px 13px;gap:10px}
+.brand b{letter-spacing:.04em;font:900 italic 18px/1 Arial,sans-serif}
+.brand span{color:#cbcec9;font-size:11px}
+.brand i{margin-left:auto;background:#ff7945;box-shadow:0 0 7px #ff6727a0,0 0 0 2px #14181455}
+.screen{display:grid;place-items:center;background:#000;height:418px;border-radius:16px;border:5px solid #171a18;box-shadow:0 1px 1px #ffffff44,0 -1px 1px #0006}
+canvas{display:block;width:192px;height:384px;image-rendering:pixelated}
+canvas:focus-visible{outline-color:#80c8ff}
+.unit:has(.wide){width:min(100%,440px);padding-inline:16px}
+.unit:has(.wide) .screen{height:220px}
+canvas.wide{width:min(100%,384px);height:auto;aspect-ratio:2}
+.meta{color:#bfc3bc;justify-content:space-between;margin:14px 4px 15px;font-size:11px}
+.grille{height:12px;width:52px;transform:skew(-20deg);background:repeating-linear-gradient(90deg,#181a19 0 3px,#515552 3px 4px,transparent 4px 7px)}
+.pad{display:grid;grid-template:repeat(3,49px)/repeat(3,56px);gap:6px;justify-content:center;touch-action:none}
+.pad button{touch-action:none;-webkit-touch-callout:none;position:relative;border-radius:13px;color:#fafaf4;background:linear-gradient(165deg,#696d69,#505450 84%);box-shadow:inset 0 1px 1px #ffffff55,0 4px 0 #191b19,0 5px 4px #0b0d0b77}
+.pad button:focus-visible{outline-color:#91ceff}
+.pad button:hover{filter:brightness(1.09)}
+.pad button.on{transform:translateY(3px);box-shadow:inset 0 2px 4px #0004,0 1px 0 #171817}
+.pad button:not([data-k="4"])::before{content:"";display:block;width:16px;height:12px;background:currentColor;margin:auto;clip-path:polygon(50% 0,100% 100%,0 100%)}
+.pad [data-k="0"]{grid-area:1/2}
+.pad [data-k="1"]{grid-area:3/2}
+.pad [data-k="2"]{grid-area:2/1}
+.pad [data-k="3"]{grid-area:2/3}
+.pad [data-k="4"]{grid-area:2/2;background:linear-gradient(160deg,#fc7841,#df4912);font:800 16px var(--mono);color:white}
 .pad [data-k="1"]::before{transform:rotate(180deg)}
 .pad [data-k="2"]::before{transform:rotate(-90deg)}
 .pad [data-k="3"]::before{transform:rotate(90deg)}
-.meta{margin:14px 2px;color:#b3b6b2;font:11px monospace;letter-spacing:1px}
-.grille{height:13px;width:50px;background:repeating-linear-gradient(90deg,#17191b 0 3px,transparent 3px 7px);transform:skew(-20deg)}
-.pad{display:grid;grid-template:repeat(3,50px) / repeat(3,56px);gap:4px;justify-content:center}
-button{border:0;cursor:pointer;color:inherit;font:inherit;touch-action:none;-webkit-touch-callout:none}
-.pad button{border-radius:13px;background:linear-gradient(#626565,#474a4a);box-shadow:inset 0 1px 1px #ffffff52,0 4px 1px #141617,0 4px 5px #0006;color:#ecefe8;font-size:21px}
-.pad button.on{transform:translateY(3px);box-shadow:inset 0 1px 4px #0009}
-.pad [data-k="4"]{background:linear-gradient(#ff7640,#eb5019);font:bold 14px monospace;letter-spacing:1px}
-[data-k="0"]{grid-area:1/2}[data-k="1"]{grid-area:3/2}[data-k="2"]{grid-area:2/1}[data-k="3"]{grid-area:2/3}[data-k="4"]{grid-area:2/2}
-.rule{height:1px;background:#bcbcb6;margin:20px 0}
-.guide{min-height:116px}
-.hint{color:#535651;font-size:14px}
-label{padding:6px 0;gap:12px;font-size:14px}
-input{accent-color:var(--accent);width:170px;margin:0}
-input[type=checkbox]{width:18px;height:18px}
-.foot{margin:15px 0}
-.foot button{padding:8px 13px;border-radius:8px;border:1px solid #b9b8b2;background:transparent;font-size:14px}
-button:focus-visible{outline:3px solid #239ccd}
-@media(max-width:804px){
-main{display:flex;flex-direction:column;gap:24px;padding:14px 16px}
-aside{width:min(100%,360px)}
-h1{font-size:34px;margin:12px 0 10px}
-.unit{width:256px;padding:14px 18px 23px}
-.screen{height:clamp(284px,50svh,404px)}
-canvas{height:256px;width:128px}
-@media(min-height:760px){canvas:not(.wide){height:384px;width:192px}.screen{height:404px}}
-@media(max-height:610px){
-  main{padding-block:5px}.screen{height:268px}.unit{padding-block:10px 16px}
+@media(min-width:831px) and (min-height:531px){
+  /* Varying instructions must not move the controls out of reach. */
+  .desk{align-self:start;position:sticky;top:12px;min-height:calc(100svh - 72px)}
+}
+@media(max-height:790px) and (min-width:831px){
+  main{padding-block:12px}
+  .desk{min-height:calc(100svh - 24px)}
+  .guide{margin-block:16px 10px;min-height:120px;padding:14px 18px}
+  h1{margin-block:9px 14px}
+  .motion,.signals{padding-block:9px}
+  footer{padding-top:12px}
+}
+@media(min-width:831px) and (max-width:1040px){
+  main{padding-inline:26px;gap:32px}
+}
+@media(max-width:830px){
+  main{display:flex;flex-direction:column;justify-content:flex-start;gap:40px;padding:16px 14px 32px}
+  aside{width:min(100%,440px)}
+  .desk{width:100%}
+  .desk:before{inset:-12px 0}
+  h1{font-size:clamp(34px,9vw,44px);margin-top:10px}
+  .guide{min-height:0;margin:20px 0 15px;padding:16px}
+  .unit{width:264px;padding:15px 19px 24px}
+  .unit:has(.wide){padding-inline:12px}
+  .unit:has(.wide) .screen{height:clamp(152px,47vw,215px)}
+  canvas.wide{width:min(100%,320px);height:auto}
+  .screen{height:406px}
+  .meta{margin-block:10px}
+  .axis,.switches label,.failure{min-height:42px}
+}
+@media(min-width:450px) and (max-width:830px){
+  canvas.wide{width:min(100%,384px)}
+}
+@media(max-width:350px){
+  canvas.wide{width:min(100%,256px)}
+}
+@media(max-height:700px){
+  .unit{width:244px;padding:12px 18px 22px}
+  .screen{height:clamp(270px,49svh,332px)}
+  canvas:not(.wide){width:128px;height:256px}
+  .brand{padding-bottom:10px}
+  .meta{margin-block:10px}
+}
+@media(max-height:580px){
+  main{padding-top:7px}
+  .unit{padding-block:10px 17px}
   .pad{grid-template-rows:repeat(3,44px)}
+  .screen{height:268px}
 }
-.unit:has(.wide){width:min(100%,436px);padding-inline:13px}
-.unit:has(.wide) .screen{height:clamp(150px,45vw,214px)}
-canvas.wide{width:100%;height:auto}
-.brand{font-size:13px;padding-bottom:8px}.meta{margin:10px 2px}
-.guide{min-height:0}.rule{margin:14px 0}
+@media(max-width:375px){
+  .switches{display:grid;grid-template-columns:1fr;gap:0}
+  .network select{font-size:13px}
+  h2{font-size:19px}
+  .shortcuts{justify-content:flex-start}
+  footer button{font-size:13px}
+  .local{font-size:10px;letter-spacing:.04em}
 }
+@media(max-height:530px) and (min-width:480px){
+  main{display:flex;flex-direction:column;justify-content:flex-start;padding:8px 10px 30px;gap:26px}
+  aside{width:min(100%,440px)}
+  .desk{width:100%}
+  .desk:before{inset:0}
+  .unit,.unit:has(.wide){display:grid;align-items:center;grid-template-areas:'brand meta' 'screen pad';grid-template-columns:minmax(0,1fr) max-content;gap:6px 18px;padding:8px 22px 10px;width:min(100%,462px);border-radius:24px}
+  .brand{grid-area:brand;padding:0}
+  .brand b{font-size:15px}
+  .meta{grid-area:meta;margin:0}
+  .screen{grid-area:screen;height:268px}
+  .pad{grid-area:pad}
+  .unit:has(.wide){width:min(100%,650px)}
+  .unit:has(.wide) .screen{height:clamp(160px,35vw,216px)}
+  canvas.wide{width:min(100%,384px)}
+}
+@media(forced-colors:active){
+  .axis input,input[type=checkbox]{appearance:auto}
+  input[type=checkbox]::before{display:none}
+  .pad button{border:2px solid ButtonText}
+  .pad button::before{background:ButtonText;forced-color-adjust:none}
+}
+
 </style>
+</head>
+<body>
 <main>
-<section class="unit" aria-label="Виртуальная плата">
-<div class="brand">TRXN / POCKET <i></i></div>
-<div class="screen"><canvas width="64" height="128" aria-label="Экран OLED"></canvas></div>
-<div class="meta">ESP32–C3 <div class="grille"></div></div>
-<div class="pad">
-<button data-k="0" aria-label="Вверх"></button><button data-k="1" aria-label="Вниз"></button>
-<button data-k="2" aria-label="Влево"></button><button data-k="3" aria-label="Вправо"></button>
-<button data-k="4" aria-label="Выбор">OK</button>
-</div>
+<section class="desk" aria-label="Виртуальная плата">
+  <div class="unit">
+    <div class="brand"><b>TRXN</b><span>POCKET</span><i></i></div>
+    <div class="screen">
+      <canvas tabindex="0" width="64" height="128" aria-label="Экран OLED" aria-describedby="guide shortcuts"></canvas>
+    </div>
+    <div class="meta">ESP32-C3 <div class="grille"></div></div>
+    <div class="pad" role="group" aria-label="Кнопки платы">
+      <button data-k="0" aria-label="Вверх" aria-keyshortcuts="ArrowUp"></button>
+      <button data-k="2" aria-label="Влево" aria-keyshortcuts="ArrowLeft"></button>
+      <button data-k="4" aria-label="Выбор" aria-keyshortcuts="Enter">OK</button>
+      <button data-k="3" aria-label="Вправо" aria-keyshortcuts="ArrowRight"></button>
+      <button data-k="1" aria-label="Вниз" aria-keyshortcuts="ArrowDown"></button>
+    </div>
+  </div>
 </section>
-<aside>
-<span class="mono"><mark>ESP32-C3</mark>　СИМУЛЯТОР</span>
-<h1>TRXN Pocket OS</h1>
-<p>Управляй кнопками на корпусе или стрелками и Enter. Удерживай OK 0,6 секунды для возврата в меню.</p>
-<div class="rule"></div>
-<div class="guide" aria-live="polite"><h2 id="name">Запуск…</h2><p id="guide"></p></div>
-<div class="rule"></div>
-<label>Наклон X <input id="ax" type="range" min="-255" max="255" value="0"></label>
-<label>Наклон Y <input id="ay" type="range" min="-255" max="255" value="0"></label>
-<label>Датчик ADXL345 <input id="sensor" type="checkbox" checked></label>
-<label>Имитация BLE <input id="ble" type="checkbox"></label>
-<div class="foot"><button id="zero">Выровнять</button><button id="reset">Перезапустить</button></div>
-<p class="hint">Скетч работает локально. Датчик и сети виртуальные. Не вводи настоящий пароль. При перезапуске данные симулятора сбрасываются.</p>
-<a id="sketch" class="hint" target="_blank" rel="noopener">Открыть код Esp32os.ino ↗</a>
+<aside aria-label="Управление симулятором">
+  <header>
+    <div class="row cap">
+      <span class="local"><i></i> Автономный симулятор</span>
+      <a id="sketch" target="_blank" rel="noopener" title="Открыть исходный код Esp32os.ino">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 4-4 4 4 4M11 4l4 4-4 4M9 2 7 14"/></svg> Скетч
+      </a>
+    </div>
+    <h1>TRXN Pocket OS</h1>
+    <div class="shortcuts" id="shortcuts">
+      <span><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd></span>
+      <span><kbd>Enter</kbd> OK</span>
+      <span><kbd>OK</kbd> 0,6 с · <span id="hold">настройки</span></span>
+    </div>
+  </header>
+  <div class="guide" aria-live="polite" aria-atomic="true">
+    <div class="row"><h2 id="name">Запуск…</h2>
+      <span class="oled">OLED <b id="dimensions">64 × 128</b></span>
+    </div>
+    <p id="guide"></p>
+  </div>
+  <section class="motion" aria-labelledby="tilt">
+    <div class="row">
+      <h3 id="tilt">Наклон платы</h3>
+      <button id="zero" class="link">
+        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="M8 1v3m0 8v3M1 8h3m8 0h3"/><circle cx="8" cy="8" r=".7"/></svg>
+        Выровнять
+      </button>
+    </div>
+    <label class="axis">X <input id="ax" aria-label="Наклон X" type="range" min="-255" max="255" value="0"><output id="axValue" for="ax">0</output></label>
+    <label class="axis">Y <input id="ay" aria-label="Наклон Y" type="range" min="-255" max="255" value="0"><output id="ayValue" for="ay">0</output></label>
+  </section>
+  <section class="signals" aria-label="Имитация периферии">
+    <div class="switches">
+      <label>Датчик ADXL345 <input id="sensor" type="checkbox" role="switch" checked></label>
+      <label>Связь BLE <input id="ble" type="checkbox" role="switch"></label>
+    </div>
+    <label class="row network">Wi-Fi
+      <select id="networks">
+        <option value="0">Три сети</option>
+        <option value="1">Длинные имена и кириллица</option>
+        <option value="2">Нет сетей</option>
+        <option value="3">Ошибка поиска</option>
+        <option value="4">Тайм-аут подключения</option>
+        <option value="5">Обрыв связи</option>
+      </select>
+    </label>
+    <label class="row failure">Сбой записи в память <input id="fault" type="checkbox" role="switch"></label>
+    <p id="simulation" role="status"></p>
+  </section>
+  <footer>
+    <div class="row">
+      <button id="reboot" disabled>
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 7a6 6 0 1 1 1 5 M2 2v5h5"/></svg>
+        Перезапустить
+      </button>
+      <button id="reset" disabled>Очистить память</button>
+    </div>
+    <p>Перезапуск сохраняет данные. Обновление страницы стирает их. Сети и BLE виртуальные. Вводи только вымышленные пароли.</p>
+  </footer>
 </aside>
 </main>
 <script>
@@ -99,65 +255,153 @@ const hints=[
 ['Часы','Влево и вправо — часы, секундомер, настройка и таймер. Вверх меняет циферблат или фиксирует круг. В таймере стрелки меняют минуты. OK — пуск или пауза, вниз сбрасывает остановленный секундомер.'],
 ['Калькулятор','Выбери клавишу стрелками и нажми OK. Внизу есть десятичная точка, удаление и переключатель научного режима. Вверх с верхнего ряда открывает историю.'],
 ['Гонки','Используй влево и вправо либо ползунок X. Вверх — ускорение, вниз — торможение. OK запускает гонку и переключает паузу.'],
-['Wi-Fi','Здесь только тестовые сети. Для подключения выбери сеть и подтверди ввод галочкой. Стрелки в нижнем ряду меняют страницы клавиатуры. После ошибки OK повторяет подключение, влево запускает новый поиск.'],
-['Тетрис','Вверх — поворот, вниз — ускорение. Удерживай влево или вправо для повтора. Точки показывают место посадки. Пять отметок под уровнем заполняются за собранные ряды. OK — пауза.'],
+['Wi-Fi','Выбери тестовую сеть и нажми OK. Стрелки внизу меняют страницу клавиатуры, галочка подтверждает ввод. После ошибки нажми OK для повтора или ← для поиска.'],
+['Тетрис','↑ поворачивает фигуру, ↓ опускает на ряд. Удерживай стрелку для повтора. Точки показывают место посадки. OK ставит игру на паузу.'],
 ['Змейка','Начни кнопкой OK или стрелкой. Поворачивай стрелками, собирай яблоки. Пока полоска не погасла, яблоко даёт два очка. OK ставит игру на паузу.'],
-['BLE-мышь','Включи имитацию BLE. Наклоняй датчик ползунками. Влево меняет чувствительность. Вверх и вниз вместе задают ноль. Настоящий курсор не двигается.'],
+['BLE-мышь','Включи связь BLE. Нажми OK для щелчка. Для перетаскивания зажми OK, нажми ← и отпусти OK в конце. → даёт правый щелчок, ← меняет скорость, ↑ и ↓ вместе задают ноль.'],
 ['Акселерометр','Выбери режим кнопкой OK. Двигай ползунки X и Y, чтобы наклонить виртуальную плату. На уровне нажми вверх и вниз одновременно для калибровки.'],
 ['DOOM','Влево и вправо выбирают карту, OK запускает игру. Вверх и вниз — поворот, влево и вправо — движение. Короткое OK — действие. Вверх и вниз вместе открывают карту и паузу, OK продолжает игру.'],
 ['Заметки','OK открывает меню. Вправо отмечает задачу. В редакторе галочка сохраняет, крестик отменяет.'],
 ['Математика','Выбери строку стрелками вверх или вниз и нажми OK за 15 секунд. При ошибке появится разбор примера.'],
-['Главное меню','Вверх и вниз — выбор. Влево и вправо — инструменты или игры. Удерживай OK для настроек.'],
+['Главное меню','Листай приложения кнопками ↑ и ↓. Стрелки ← и → переключают инструменты и игры. Нажми OK для запуска или удерживай для настроек.'],
 ['Настройки','OK меняет параметр. Влево — назад. Строка Orbit, List или Grid меняет вид меню. Paper инвертирует цвета. Dim снижает яркость.']
 ];
-const keys=[0,1,2,3,4].map(k=>$('[data-k="'+k+'"]')), held=Array(5).fill(false),pending=Array(5).fill(false),until=Array(5).fill(0);
-let t=0, last=0, screenId=-99, ready=false;
-function press(k,v){
-  held[k]=v; keys[k].classList.toggle('on',v);
-  if(v){until[k]=t+65;pending[k]=true}
+const keys=[0,1,2,3,4].map(k=>$('[data-k="'+k+'"]'));
+const held=Array(5).fill(false), sources=new Map(), transitions=[];
+let last=0, screenId=-99, ready=false, Module, raf;
+function press(k,down,source='test:'+k){
+  if(!ready)return;
+  if(down){
+    if(sources.has(source))return;
+    sources.set(source,k);
+  }else{
+    if(!sources.has(source))return;
+    k=sources.get(source);
+    sources.delete(source);
+  }
+  const active=Array.from(sources.values()).includes(k);
+  if(held[k]===active)return;
+  held[k]=active;
+  keys[k].classList.toggle('on',active);
+  const mask=held.reduce((bits,on,i)=>bits|(on<<i),0);
+  // Merge simultaneous changes in one direction, e.g. up+down for zero.
+  // Never merge press with release: even two complete taps between paints
+  // have to reach the GPIO sampler in their original order.
+  const tail=transitions[transitions.length-1];
+  if(tail && tail.down===active)tail.mask=mask;
+  else transitions.push({down:active,mask});
+}
+function cancelInputs(){
+  transitions.length=0;sources.clear();held.fill(false);
+  for(const key of keys)key.classList.remove('on');
+  if(ready)Module._cancelInput();
 }
 keys.forEach((b,i)=>{
-  b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);press(i,true)};
-  b.onpointerup=b.onlostpointercapture=b.onpointercancel=()=>press(i,false);
+  b.onpointerdown=e=>{
+    if(e.button!==0)return;
+    e.preventDefault();canvas.focus({preventScroll:true});
+    b.setPointerCapture(e.pointerId);
+    press(i,true,'p'+e.pointerId);
+  };
+  b.onpointerup=e=>press(i,false,'p'+e.pointerId);
+  b.onlostpointercapture=b.onpointercancel=e=>{
+    if(sources.has('p'+e.pointerId))cancelInputs();
+  };
   b.oncontextmenu=e=>e.preventDefault();
   b.onclick=e=>{if(!e.detail){press(i,true);press(i,false)}};
 });
 const names=['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter'];
 function onkey(e){
-  if(e.type==="keydown" && e.target.tagName==="INPUT" && e.key!=="Enter")return;
-  let i=names.indexOf(e.key);if(i<0)return;
-  e.preventDefault();if(!e.repeat)press(i,e.type==='keydown');
+  const source='k'+(e.code||e.key);
+  if(e.type==='keyup'){
+    if(sources.has(source)){e.preventDefault();press(0,false,source)}
+    return;
+  }
+  if(e.key==='Escape'){canvas.focus({preventScroll:true});return}
+  const padKey=e.target.closest?.('[data-k]');
+  if(e.ctrlKey||e.altKey||e.metaKey||(!padKey && e.target.closest?.('input,button,select,a,textarea,summary')))return;
+  const key=padKey && e.key==='Enter'?+padKey.dataset.k:names.indexOf(e.key);
+  if(key<0)return;
+  e.preventDefault();
+  if(!e.repeat)press(key,true,source);
 }
-window.onkeydown=window.onkeyup=onkey;
-window.onblur=()=>{pending.fill(false);until.fill(0);keys.forEach((_,i)=>press(i,false))};
-$('#zero').onclick=()=>{$('#ax').value=$('#ay').value=0};
-$('#reset').onclick=()=>location.reload();
+window.addEventListener('keydown',onkey);
+window.addEventListener('keyup',onkey);
+window.addEventListener('blur',cancelInputs);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelInputs()});
+function showAxes(){
+  for(const name of ['ax','ay']){
+    const slider=$('#'+name);
+    $('#'+name+'Value').value=+slider.value>0?'+'+slider.value:slider.value;
+  }
+}
+$('#ax').oninput=$('#ay').oninput=showAxes;
+$('#zero').onclick=()=>{$('#ax').value=$('#ay').value=0;showAxes()};
+$('#networks').onchange=()=>{
+  $('#simulation').textContent='Открой Wi-Fi или нажми ← в списке для повторного поиска.';
+};
+$('#fault').onchange=()=>{
+  $('#simulation').textContent=$('#fault').checked?'Запись недоступна. Выключи сбой, чтобы повторить сохранение.':'Запись снова доступна.';
+};
+$('#reboot').onclick=()=>boot(true);
+$('#reset').onclick=()=>{
+  if(confirm('Очистить заметки, настройки и рекорды виртуальной платы?'))boot(false);
+};
 function draw(when){
-  let dt=Math.round(Math.min(100,when-last));
+  if(!ready)return;
+  const dt=Math.round(Math.min(100,when-last));
   if(dt>=28){
-    t+=dt;last=when;
-    let buttons=held.reduce((bits,h,i)=>bits|((h||pending[i]||t<=until[i])<<i),0);
-    pending.fill(false); // Deliver taps shorter than a slow frame at least once.
-    const flags=Module._proof && window.proofPage!=null?Module._proof(window.proofPage):Module._frame(dt,buttons,+$('#ax').value,+$('#ay').value,+$('#ble').checked,+$('#sensor').checked);
-    let portrait=(flags&3)===3, w=portrait?64:128,h=portrait?128:64;
+    last=when;
+    const buttons=transitions.length?transitions.shift().mask:held.reduce((bits,h,i)=>bits|(h<<i),0);
+    const flags=Module._proof && window.proofPage!=null?Module._proof(window.proofPage):
+      Module._frame(dt,buttons,+$('#ax').value,+$('#ay').value,+$('#ble').checked,
+        +$('#sensor').checked,+$('#networks').value,+$('#fault').checked);
+    const portrait=(flags&3)===3, w=portrait?64:128,h=portrait?128:64;
     if(canvas.width!==w){canvas.width=w;canvas.height=h;canvas.classList.toggle('wide',!portrait)}
     const offset=Module._pixels(),raw=Module.HEAPU8,im=ctx.createImageData(w,h);
+    const pixels=new Uint32Array(im.data.buffer);
     for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-      let u=portrait?y:x,v=portrait?63-x:y;
+      const u=portrait?y:x,v=portrait?63-x:y;
       const on=((raw[offset+u+(v>>3)*128]>>(v&7))&1)^((flags>>2)&1);
-      if(on){let p=(x+y*w)*4;im.data.set([255,255,255,255],p)}
+      if(on)pixels[x+y*w]=0xffffffff;
     }
     canvas.style.opacity=(flags&8)?'.42':'1';
     ctx.putImageData(im,0,0);
-    let id=Module._currentApp();
+    const id=Module._currentApp();
     if(id!==screenId){
       screenId=id;const [name,text]=hints[id<0?hints.length-3-id:id];
       $('#name').textContent=name;$('#guide').textContent=text;
+      $('#hold').textContent=id===-1?'настройки':'меню';
+      $('#dimensions').textContent=id===8?'128 × 64':'64 × 128';
+      canvas.setAttribute('aria-label','OLED · '+name);
     }
   }
-  requestAnimationFrame(draw);
+  raf=requestAnimationFrame(draw);
 }
-var Module={onRuntimeInitialized(){let d=new Date();Module._initBoard(d.getHours(),d.getMinutes(),d.getSeconds());ready=true;requestAnimationFrame(draw)}};
+async function boot(keep=false){
+  if(!ready && Module)return;
+  cancelInputs();cancelAnimationFrame(raf);
+  const memory=keep?Module.HEAPU8.slice(Module._stored(),Module._stored()+512):null;
+  ready=false;
+  $('#reboot').disabled=$('#reset').disabled=true;
+  try{
+    Module=await createPocketBoard();
+    if(memory)Module.HEAPU8.set(memory,Module._stored());
+    const d=new Date();
+    Module._initBoard(d.getHours(),d.getMinutes(),d.getSeconds());
+    last=0;screenId=-99;ready=true;
+    $('#simulation').textContent=keep?'Виртуальная плата перезапущена. Сохранённые данные восстановлены.':'';
+    $('#reboot').disabled=$('#reset').disabled=false;
+    raf=requestAnimationFrame(draw);
+  }catch(e){
+    $('#name').textContent='Ошибка запуска';
+    $('#guide').textContent='Разреши JavaScript и WebAssembly и открой файл в современном браузере.';
+    console.error(e);
+  }
+}
 /*BOOT*/
+showAxes();
+boot();
 </script>
+</body>
 </html>

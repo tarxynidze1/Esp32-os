@@ -10,7 +10,7 @@ const assert=require('node:assert/strict');
     await page.evaluate(()=>window.requestAnimationFrame=()=>0);
     await page.setContent(fs.readFileSync(__dirname+'/pocket.html','utf8'));
     await page.waitForFunction(()=>ready,null,{polling:50});
-    const result=await page.evaluate(()=>{
+    const result=await page.evaluate(paper=>{
       const frames=[], rows=[];
       function run(n,measure=false){
         while(n--){
@@ -19,13 +19,15 @@ const assert=require('node:assert/strict');
           if(measure){
             const pixels=ctx.getImageData(2,0,1,128).data;
             const lit=[];
-            for(let y=13;y<110;y++)if(pixels[4*y+3])lit.push(y);
+            for(let y=13;y<110;y++)if((pixels[4*y+3]!==0)!==paper)lit.push(y);
             rows.push(lit[0]);
           }
         }
       }
       function key(k,n=3){press(k,true);run(n);press(k,false);run(9)}
-      run(32);key(4,24);key(1);key(1);key(1);key(4);key(2);
+      run(32);
+      if(paper){key(4,24);key(0);key(0);key(4);key(2)}
+      key(4,24);key(1);key(1);key(1);key(4);key(2);
       run(1,true);
       press(1,true);run(2,true);press(1,false);run(1,true);
       press(0,true);run(3,true);press(0,false);run(4,true);
@@ -38,7 +40,7 @@ const assert=require('node:assert/strict');
       key(1);key(1);key(0);key(0);key(4,24);key(1);key(1);key(1);key(4);key(2);
       key(1);key(0);
       return {frames,rows};
-    });
+    },process.env.PAPER==='1');
     const {rows,frames}=result;
     console.log('List y at 28 ms intervals:',rows.join(', '));
     assert.deepEqual(rows.map(y=>y-rows[0]),[
